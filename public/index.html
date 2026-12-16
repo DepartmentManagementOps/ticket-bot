@@ -253,21 +253,21 @@
 
             <section class="block" data-pane="panels" hidden>
               <div class="block-h"><h2>Panels <span class="count" id="panels-count"></span></h2><button id="new-panel" class="btn solid" type="button">New panel</button></div>
-              <p class="hint">A panel is the message people use to open a ticket: its own channel, text, colour and set of ticket types, shown as a dropdown or as buttons. Make as many as you like (e.g. one for support, one for reports). Also in Discord with <code>/setup panel create</code>.</p>
+              <p class="hint">A panel is the message people use to open a ticket: its own channel, text, colour and set of ticket types, shown as a dropdown or as buttons. Make as many as you like (e.g. one for support, one for reports). Also in Discord with <code>/setup</code> → Panels.</p>
               <div id="panel-editor-slot"></div>
               <ul id="panels" class="ledger"></ul>
             </section>
 
             <section class="block" data-pane="snippets" hidden>
               <div class="block-h"><h2>Saved replies <span class="count" id="snip-count"></span></h2><button id="new-snippet" class="btn solid" type="button">New reply</button></div>
-              <p class="hint">Staff insert these from the composer, or send one with <code>/snippet</code> in a ticket.</p>
+              <p class="hint">Staff insert these from the composer, or send one with the <b>Saved reply</b> button in a ticket.</p>
               <div id="snippet-editor-slot"></div>
               <ul id="snippets" class="ledger"></ul>
             </section>
 
             <section class="block" data-pane="blacklist" hidden>
               <div class="block-h"><h2>Blacklist <span class="count" id="bl-count"></span></h2></div>
-              <p class="hint">Blocked users can't open tickets. Also available in Discord with <code>/blacklist</code>.</p>
+              <p class="hint">Blocked users can't open tickets. Also in Discord with <code>/setup</code> → Blacklist.</p>
               <form id="bl-form" class="form sheet inline">
                 <label>Discord user ID <input name="user_id" class="field" inputmode="numeric" pattern="\d{17,20}" required placeholder="123456789012345678"></label>
                 <label>Reason <input name="reason" class="field" maxlength="200" placeholder="Optional"></label>

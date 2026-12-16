@@ -920,10 +920,10 @@ async function openSettings() {
 function renderTodo() {
   const v = settings.values;
   const todo = [];
-  if (!settings.types.length) todo.push('Create a ticket type (Ticket types tab, or <code>/setup type add</code>).');
+  if (!settings.types.length) todo.push('Create a ticket type (Ticket types tab, or <code>/setup</code> → Ticket types).');
   else if (!settings.types.some((t) => t.enabled)) todo.push('Enable at least one ticket type.');
   if (!v.staffRoleId && settings.types.some((t) => !t.role_ids.length)) todo.push('Some ticket types have no handling role and there is no head staff role, so only admins will see those tickets.');
-  if (!settings.panels.length) todo.push('Create a panel (Panels tab, or <code>/setup panel create</code>).');
+  if (!settings.panels.length) todo.push('Create a panel (Panels tab, or <code>/setup</code> → Panels).');
   $('#setup-todo').innerHTML = todo.length ? `<div class="sheet todo"><b>Still to do</b><ul>${todo.map((x) => `<li>${x}</li>`).join('')}</ul></div>` : '';
 }
 
@@ -1085,7 +1085,7 @@ function renderTypes() {
   $('#type-editor-slot').innerHTML = settings.editing === 'new' ? editorHtml(null) : '';
   $('#types').innerHTML = settings.types.length
     ? settings.types.map((t, idx) => (settings.editing === t.id ? `<li>${editorHtml(t)}</li>` : typeRow(t, idx))).join('')
-    : '<li class="empty-row">No ticket types yet — create one to get started (or use <code>/setup type add</code> in Discord).</li>';
+    : '<li class="empty-row">No ticket types yet — create one to get started (or use <code>/setup</code> in Discord).</li>';
   $('#new-type').disabled = settings.editing !== null || settings.types.length >= 25;
   if (settings.editing !== null) bindEditor();
 }

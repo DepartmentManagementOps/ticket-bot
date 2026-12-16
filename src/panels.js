@@ -1,4 +1,4 @@
-// Panel rules, shared by the dashboard API and /setup panel. A panel is one message in one channel with its own
+// Panel rules, shared by the dashboard API and /setup → Panels. A panel is one message in one channel with its own
 // title, text, colour, footer, style (dropdown or buttons) and its own list of ticket types.
 const { getTypes } = require('./db');
 

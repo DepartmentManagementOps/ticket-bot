@@ -1,7 +1,7 @@
 // Who can handle which tickets.
 //
 // - Admin: has Manage Server. Can edit ticket types and panels, and sees every ticket.
-// - Head staff: has the head staff role (Settings → General, or /setup general). Sees and handles every ticket.
+// - Head staff: has the head staff role (Settings → General, or /setup → General). Sees and handles every ticket.
 // - Type staff: has one of a ticket type's roles. Sees and handles tickets of that type only.
 // - Everyone else: sees only their own tickets (read-only transcripts on the dashboard).
 const settings = require('./settings');

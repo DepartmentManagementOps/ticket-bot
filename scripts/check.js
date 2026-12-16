@@ -212,12 +212,12 @@ async function checkDiscord() {
 
   const roles = guild.body.roles || [];
   const bot = botSettings();
-  if (!bot.staffRoleId) report('warn', 'Head staff role', 'not set — only admins and per-type roles handle tickets', 'Dashboard → Settings → General, or /setup general staff_role:');
+  if (!bot.staffRoleId) report('warn', 'Head staff role', 'not set — only admins and per-type roles handle tickets', 'Dashboard → Settings → General, or /setup → General');
   else {
     const staff = roles.find((r) => r.id === bot.staffRoleId);
     report(staff ? 'pass' : 'fail', 'Head staff role', staff ? `@${staff.name}` : 'the saved head staff role was deleted', 'Pick another on the dashboard → Settings → General');
   }
-  report(bot.types ? 'pass' : 'warn', 'Ticket types', bot.types ? `${bot.types} set up` : 'none yet', 'Dashboard → Settings → Ticket types, or /setup type add');
+  report(bot.types ? 'pass' : 'warn', 'Ticket types', bot.types ? `${bot.types} set up` : 'none yet', 'Dashboard → Settings → Ticket types, or /setup → Ticket types');
 
   const member = await discord(`/guilds/${env.GUILD_ID}/members/${me.body.id}`);
   if (member.status === 200) {

@@ -68,7 +68,7 @@ CREATE TABLE IF NOT EXISTS panels (
   description TEXT
 );
 
--- Saved replies staff can insert from the dashboard or send with /snippet.
+-- Saved replies staff can insert from the dashboard or send with the Saved reply button in a ticket.
 CREATE TABLE IF NOT EXISTS snippets (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   name        TEXT NOT NULL UNIQUE COLLATE NOCASE,

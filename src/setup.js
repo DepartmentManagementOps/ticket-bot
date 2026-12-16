@@ -1,383 +1,491 @@
-// /setup — configure everything from Discord (Manage Server only). Mirrors Settings on the dashboard:
-// both write through src/settings.js and src/types.js, so a change in one shows up in the other immediately.
+// /setup: one command that opens a private control panel (Manage Server only). Every screen is a message with
+// buttons, pickers and short forms; it changes the same settings as the dashboard (src/settings.js, src/types.js,
+// src/panels.js), so the two always agree. Custom IDs all start with "setup:".
 const {
   SlashCommandBuilder, PermissionFlagsBits: P, ChannelType, MessageFlags, EmbedBuilder,
-  ModalBuilder, ActionRowBuilder, TextInputBuilder, TextInputStyle, StringSelectMenuBuilder,
+  ModalBuilder, ActionRowBuilder, TextInputBuilder, TextInputStyle, ButtonBuilder, ButtonStyle,
+  StringSelectMenuBuilder, RoleSelectMenuBuilder, ChannelSelectMenuBuilder, UserSelectMenuBuilder,
 } = require('discord.js');
-const crypto = require('crypto');
-const panels = require('./panels');
 const cfg = require('./config');
 const settings = require('./settings');
 const types = require('./types');
+const panels = require('./panels');
 const { getTypes, getType, q } = require('./db');
 
-const NONE = /^(none|-|clear|remove)$/i;
-const styleChoices = types.STYLES.map((s) => ({ name: { Primary: 'Blurple', Secondary: 'Grey', Success: 'Green', Danger: 'Red' }[s], value: s }));
-const resettable = Object.entries(settings.DEFS).map(([k, d]) => ({ name: d.label.slice(0, 100), value: k }));
-
-const panelOpt = (o) => o.setName('panel').setDescription('Panel').setRequired(true).setAutocomplete(true);
-const panelLook = (s) => s
-  .addStringOption((o) => o.setName('style').setDescription('Dropdown menu or buttons (default: dropdown)')
-    .addChoices({ name: 'Dropdown menu', value: 'select' }, { name: 'Buttons', value: 'buttons' }))
-  .addStringOption((o) => o.setName('color').setDescription('Side colour as hex, e.g. #4caf50 ("none" = default colour)').setMaxLength(7))
-  .addBooleanOption((o) => o.setName('list_types').setDescription('Also list the types with their descriptions in the text'));
-const typeOpt = (o) => o.setName('type').setDescription('Ticket type').setRequired(true).setAutocomplete(true);
-const typeFields = (s, { create = false } = {}) => s
-  .addStringOption((o) => o.setName('emoji').setDescription(create ? 'Button emoji, e.g. 💳 or <:name:id>' : 'Button emoji ("none" to remove)').setMaxLength(64))
-  .addStringOption((o) => o.setName('description').setDescription(create ? 'Short line shown on the panel' : 'Short line on the panel ("none" to remove)').setMaxLength(100))
-  .addChannelOption((o) => o.setName('category').setDescription('Category for this type\'s ticket channels').addChannelTypes(ChannelType.GuildCategory))
-  .addStringOption((o) => o.setName('color').setDescription('Button colour').addChoices(...styleChoices))
-  .addBooleanOption((o) => o.setName('enabled').setDescription('Show this type on the panel'));
-
 const command = new SlashCommandBuilder()
-  .setName('setup').setDescription('Set up the ticket bot (same as Settings on the dashboard)')
-  .setDefaultMemberPermissions(P.ManageGuild)
-  .addSubcommand((s) => s.setName('view').setDescription('Show the current setup and what is left to do'))
-  .addSubcommand((s) => s.setName('general').setDescription('Roles, channels and limits')
-    .addRoleOption((o) => o.setName('staff_role').setDescription('Head staff: sees and handles every ticket type'))
-    .addChannelOption((o) => o.setName('category').setDescription('Default category for ticket channels').addChannelTypes(ChannelType.GuildCategory))
-    .addChannelOption((o) => o.setName('log_channel').setDescription('Where closed-ticket transcripts are posted').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement))
-    .addIntegerOption((o) => o.setName('max_open').setDescription('Open tickets allowed per user').setMinValue(1).setMaxValue(25))
-    .addBooleanOption((o) => o.setName('ratings').setDescription('Ask the opener for a 1–5 star rating on close'))
-    .addBooleanOption((o) => o.setName('dm_on_close').setDescription('DM the opener a summary on close'))
-    .addIntegerOption((o) => o.setName('close_delay').setDescription('Seconds before a closed ticket channel is deleted').setMinValue(0).setMaxValue(60))
-    .addIntegerOption((o) => o.setName('auto_close_hours').setDescription('Warn after this many quiet hours (0 = off)').setMinValue(0).setMaxValue(720))
-    .addIntegerOption((o) => o.setName('auto_close_grace_hours').setDescription('Close this many hours after the warning').setMinValue(1).setMaxValue(720)))
-  .addSubcommand((s) => s.setName('branding').setDescription('Name and colour')
-    .addStringOption((o) => o.setName('name').setDescription('Brand name ("none" = use the server name)').setMaxLength(60))
-    .addStringOption((o) => o.setName('color').setDescription('Embed colour as hex, e.g. #85a16b').setMaxLength(7)))
-  .addSubcommand((s) => s.setName('messages').setDescription('Edit the panel text, welcome line and default question'))
-  .addSubcommand((s) => s.setName('reset').setDescription('Put one setting back to its default (or clear it)')
-    .addStringOption((o) => o.setName('setting').setDescription('Setting').setRequired(true).addChoices(...resettable)))
-  .addSubcommandGroup((g) => g.setName('panel').setDescription('Ticket panels: a message with a dropdown or buttons to open tickets')
-    .addSubcommand((s) => panelLook(s.setName('create').setDescription('Create a panel: pick a channel, then write its text and choose its ticket types')
-      .addChannelOption((o) => o.setName('channel').setDescription('Channel to post in (default: this one)').addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement))))
-    .addSubcommand((s) => panelLook(s.setName('edit').setDescription('Change a panel\'s text, style or ticket types').addStringOption(panelOpt)))
-    .addSubcommand((s) => s.setName('delete').setDescription('Delete a panel message').addStringOption(panelOpt))
-    .addSubcommand((s) => s.setName('list').setDescription('List posted panels')))
-  .addSubcommandGroup((g) => g.setName('type').setDescription('Ticket types (one panel button each)')
-    .addSubcommand((s) => s.setName('list').setDescription('List ticket types'))
-    .addSubcommand((s) => typeFields(s.setName('add').setDescription('Create a ticket type')
-      .addStringOption((o) => o.setName('name').setDescription('Name, e.g. Billing').setRequired(true).setMaxLength(80))
-      .addRoleOption((o) => o.setName('role').setDescription('Role that handles it (add more with /setup type roles)')), { create: true }))
-    .addSubcommand((s) => typeFields(s.setName('edit').setDescription('Change a ticket type').addStringOption(typeOpt)
-      .addStringOption((o) => o.setName('name').setDescription('New name').setMaxLength(80))
-      .addBooleanOption((o) => o.setName('clear_category').setDescription('Use the default category again'))))
-    .addSubcommand((s) => s.setName('roles').setDescription('Add or remove a handling role').addStringOption(typeOpt)
-      .addStringOption((o) => o.setName('action').setDescription('What to do').setRequired(true)
-        .addChoices({ name: 'Add role', value: 'add' }, { name: 'Remove role', value: 'remove' }, { name: 'Remove all roles', value: 'clear' }))
-      .addRoleOption((o) => o.setName('role').setDescription('Role')))
-    .addSubcommand((s) => s.setName('form').setDescription('Edit the questions asked when someone opens this type').addStringOption(typeOpt))
-    .addSubcommand((s) => s.setName('move').setDescription('Move a type up or down on the panel').addStringOption(typeOpt)
-      .addStringOption((o) => o.setName('direction').setDescription('Direction').setRequired(true).addChoices({ name: 'Up', value: 'up' }, { name: 'Down', value: 'down' })))
-    .addSubcommand((s) => s.setName('delete').setDescription('Delete a ticket type (open tickets stay open)').addStringOption(typeOpt)));
+  .setName('setup').setDescription('Open the ticket bot control panel: settings, ticket types, panels, blacklist')
+  .setDefaultMemberPermissions(P.ManageGuild);
 
-function panelsText(ctx) {
-  const list = ctx.listPanels();
-  if (!list.length) return '*No panels yet.* Create one with `/setup panel create`.';
-  return list.map((p) => `• <#${p.channel_id}> — **${p.title || settings.get().panelTitle}** · ${p.mode === 'select' ? 'dropdown' : 'buttons'} · `
-    + `${p.types.map((id) => getType(id)?.name).filter(Boolean).join(', ') || '*no types*'}`).join('\n');
-}
-
-const typeLabel = (t) => `${t.emoji ? `${t.emoji} ` : ''}**${t.name}**`;
-const roleList = (ids) => (ids.length ? ids.map((r) => `<@&${r}>`).join(' ') : '*none*');
-
-function typesText() {
-  const list = getTypes();
-  if (!list.length) return '*No ticket types yet.* Create one with `/setup type add`.';
-  return list.map((t, i) => `${i + 1}. ${typeLabel(t)}${t.enabled ? '' : ' *(disabled)*'} — roles: ${roleList(t.role_ids)}`
-    + `${t.category_id ? ` · <#${t.category_id}>` : ''} · ${t.questions?.length || 1} question(s)`).join('\n').slice(0, 4000);
-}
-
-function viewEmbed(ctx) {
-  const s = settings.get();
-  const g = ctx.guild();
-  const list = getTypes();
-  const todo = [];
-  if (!list.length) todo.push('Create a ticket type: `/setup type add`');
-  else if (!list.some((t) => t.enabled)) todo.push('Enable at least one ticket type: `/setup type edit enabled:True`');
-  if (!s.staffRoleId && list.some((t) => !t.role_ids.length)) todo.push('Some types have no handling role and there is no head staff role: only admins will see those tickets (`/setup general staff_role:` or `/setup type roles`)');
-  if (!q.listPanels.all().length) todo.push('Post a panel: `/setup panel create`');
-  const ch = (id, kind) => (id ? (g?.channels.cache.has(id) ? `<#${id}>` : `⚠️ deleted ${kind}`) : '*not set*');
-  return new EmbedBuilder().setColor(ctx.color()).setAuthor({ name: ctx.brandName() }).setTitle('Ticket bot setup')
-    .addFields(
-      { name: 'Head staff role', value: s.staffRoleId ? (g?.roles.cache.has(s.staffRoleId) ? `<@&${s.staffRoleId}>` : '⚠️ deleted role') : '*not set — admins only*', inline: true },
-      { name: 'Default category', value: ch(s.categoryId, 'category'), inline: true },
-      { name: 'Log channel', value: ch(s.logChannelId, 'channel'), inline: true },
-      { name: 'Open tickets per user', value: String(s.maxOpen), inline: true },
-      { name: 'On close', value: `${s.ratings ? 'rating ✓' : 'rating ✗'} · ${s.dmOnClose ? 'DM ✓' : 'DM ✗'} · delete after ${s.closeDelaySeconds}s`, inline: true },
-      { name: 'Auto-close', value: s.autoCloseHours ? `warn after ${s.autoCloseHours}h, close ${s.autoCloseGraceHours}h later` : 'off', inline: true },
-      { name: 'Branding', value: `${s.brandName || `*server name* (${g?.name || '—'})`} · ${s.embedColor}`, inline: true },
-      { name: 'Panels', value: panelsText(ctx).slice(0, 1024) },
-      { name: `Ticket types (${list.length}/${types.MAX_TYPES})`, value: typesText().slice(0, 1024) },
-      { name: todo.length ? 'Still to do' : 'Status', value: (todo.length ? todo.map((x) => `• ${x}`).join('\n') : '✅ Ready to take tickets.').slice(0, 1024) },
-    )
-    .setFooter({ text: 'Everything here can also be changed on the dashboard → Settings' })
-    .setDescription(`[Open dashboard settings](${cfg.baseUrl}/#/settings)`);
-}
-
-const input = (id, label, style, value, max, required = false, placeholder = '') => {
+// ---------- small builders ----------
+const row = (...c) => new ActionRowBuilder().addComponents(...c);
+const btn = (id, label, { emoji, style = ButtonStyle.Secondary, disabled = false } = {}) => {
+  const b = new ButtonBuilder().setCustomId(id).setLabel(label).setStyle(style).setDisabled(disabled);
+  if (emoji) b.setEmoji(emoji);
+  return b;
+};
+const back = (to = 'setup:home', label = 'Back') => btn(to, label, { emoji: '↩️' });
+const input = (id, label, style, value, max, { required = false, placeholder = '' } = {}) => {
   const t = new TextInputBuilder().setCustomId(id).setLabel(label).setStyle(style).setMaxLength(max).setRequired(required);
-  if (value) t.setValue(String(value).slice(0, max));
+  if (value !== null && value !== undefined && value !== '') t.setValue(String(value).slice(0, max));
   if (placeholder) t.setPlaceholder(placeholder.slice(0, 100));
-  return new ActionRowBuilder().addComponents(t);
+  return row(t);
+};
+const modal = (id, title, ...rows) => new ModalBuilder().setCustomId(id).setTitle(title.slice(0, 45)).addComponents(...rows);
+const typeLabel = (t) => `${t.emoji ? `${t.emoji} ` : ''}**${t.name}**`;
+const roles = (ids) => (ids.length ? ids.map((r) => `<@&${r}>`).join(' ') : '*none*');
+const emojiOpt = (e) => {
+  if (!e) return {};
+  const m = /^<(a?):(\w+):(\d+)>$/.exec(e);
+  return { emoji: m ? { id: m[3], name: m[2], animated: !!m[1] } : { name: e } };
+};
+const STYLE_NAMES = { Primary: 'Blurple', Secondary: 'Grey', Success: 'Green', Danger: 'Red' };
+
+const embed = (ctx, title) => new EmbedBuilder().setColor(ctx.color()).setAuthor({ name: `${ctx.brandName()} · Setup` }).setTitle(title);
+
+// Per-admin state between clicks (panel being built, delete confirmations). Ephemeral and short-lived.
+const sessions = new Map();
+const session = (userId) => {
+  let s = sessions.get(userId);
+  if (!s) sessions.set(userId, (s = {}));
+  s.at = Date.now();
+  for (const [k, v] of sessions) if (Date.now() - v.at > 60 * 60_000) sessions.delete(k);
+  return s;
 };
 
-function messagesModal() {
+// ---------- screens ----------
+function todo() {
   const s = settings.get();
-  return new ModalBuilder().setCustomId('setup:messages').setTitle('Bot messages').addComponents(
-    input('panelTitle', 'Panel title', TextInputStyle.Short, s.panelTitle, 256, true),
-    input('panelDescription', 'Panel text', TextInputStyle.Paragraph, s.panelDescription, 1000, true),
-    input('welcomeMessage', 'Line under a new ticket (empty = none)', TextInputStyle.Short, s.welcomeMessage, 200),
-    input('defaultQuestion', 'Question for types with no form of their own', TextInputStyle.Short, s.defaultQuestion, 45, true),
-  );
+  const list = getTypes();
+  const out = [];
+  if (!list.length) out.push('Create a ticket type (**Ticket types**)');
+  else if (!list.some((t) => t.enabled)) out.push('Enable at least one ticket type');
+  if (!s.staffRoleId && list.some((t) => !t.role_ids.length)) out.push('Some types have no roles and there is no head staff role: only admins see those tickets');
+  if (!q.listPanels.all().length) out.push('Create a panel where people open tickets (**Panels**)');
+  return out;
 }
 
-function formModal(type) {
-  return new ModalBuilder().setCustomId(`setup:form:${type.id}`).setTitle(`Form: ${type.name}`.slice(0, 45)).addComponents(
-    input('questions', 'One question per line (up to 4)', TextInputStyle.Paragraph, types.questionsToText(type.questions), 1000, false,
-      'Question | short or long | required or optional | hint'),
-  );
+function homeView(ctx) {
+  const t = todo();
+  const e = embed(ctx, 'Ticket bot setup')
+    .setDescription('Pick what to set up. Everything here can also be changed on the dashboard, and both stay in sync.')
+    .addFields(
+      { name: 'Ticket types', value: String(getTypes().length), inline: true },
+      { name: 'Panels', value: String(q.listPanels.all().length), inline: true },
+      { name: 'Blocked users', value: String(q.listBlacklist.all().length), inline: true },
+      { name: t.length ? 'Still to do' : 'Status', value: t.length ? t.map((x) => `• ${x}`).join('\n') : '✅ Ready to take tickets.' },
+    );
+  return {
+    embeds: [e],
+    components: [
+      row(btn('setup:general', 'General', { emoji: '⚙️', style: ButtonStyle.Primary }), btn('setup:types', 'Ticket types', { emoji: '🎫', style: ButtonStyle.Primary }),
+        btn('setup:panels', 'Panels', { emoji: '📋', style: ButtonStyle.Primary })),
+      row(btn('setup:blacklist', 'Blacklist', { emoji: '🚫' }), btn('setup:stats', 'Stats', { emoji: '📊' }),
+        new ButtonBuilder().setLabel('Dashboard').setStyle(ButtonStyle.Link).setURL(`${cfg.baseUrl}/#/settings`)),
+    ],
+  };
 }
 
-const fail = (i, msg) => i.reply({ content: `❌ ${msg}`, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
-const ok = (i, msg) => i.reply({ content: `✅ ${msg}`, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+function generalView(ctx) {
+  const s = settings.get();
+  const g = ctx.guild();
+  const e = embed(ctx, '⚙️ General')
+    .setDescription('Use the pickers to set roles and channels (clear a picker to unset it). The buttons open short forms.')
+    .addFields(
+      { name: 'Head staff role', value: s.staffRoleId ? `<@&${s.staffRoleId}>` : '*none — admins only*', inline: true },
+      { name: 'Default category', value: s.categoryId ? `<#${s.categoryId}>` : '*none*', inline: true },
+      { name: 'Log channel', value: s.logChannelId ? `<#${s.logChannelId}>` : '*none*', inline: true },
+      { name: 'Limits & closing', value: `${s.maxOpen} open ticket(s) per user · channel deleted ${s.closeDelaySeconds}s after closing\n`
+        + `Auto-close: ${s.autoCloseHours ? `warn after ${s.autoCloseHours}h quiet, close ${s.autoCloseGraceHours}h later` : 'off'}` },
+      { name: 'On close', value: `Rating request: ${s.ratings ? 'on' : 'off'} · Summary DM: ${s.dmOnClose ? 'on' : 'off'}`, inline: true },
+      { name: 'Branding', value: `${s.brandName || `${g?.name || 'Server name'} *(server name)*`} · ${s.embedColor}`, inline: true },
+      { name: 'Messages', value: `Default panel: **${s.panelTitle}**\nUnder new tickets: ${s.welcomeMessage ? `“${s.welcomeMessage}”` : '*nothing*'}\nDefault question: “${s.defaultQuestion}”`.slice(0, 1024) },
+    );
+  const staff = new RoleSelectMenuBuilder().setCustomId('setup:g:staff').setPlaceholder('Head staff role (sees every ticket)').setMinValues(0).setMaxValues(1);
+  if (s.staffRoleId) staff.setDefaultRoles(s.staffRoleId);
+  const cat = new ChannelSelectMenuBuilder().setCustomId('setup:g:cat').setPlaceholder('Default category for ticket channels')
+    .setChannelTypes(ChannelType.GuildCategory).setMinValues(0).setMaxValues(1);
+  if (s.categoryId) cat.setDefaultChannels(s.categoryId);
+  const log = new ChannelSelectMenuBuilder().setCustomId('setup:g:log').setPlaceholder('Log channel for closed-ticket transcripts')
+    .setChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setMinValues(0).setMaxValues(1);
+  if (s.logChannelId) log.setDefaultChannels(s.logChannelId);
+  const onOff = (v) => (v ? ButtonStyle.Success : ButtonStyle.Secondary);
+  return {
+    embeds: [e],
+    components: [
+      row(staff), row(cat), row(log),
+      row(btn('setup:g:limits', 'Limits & closing', { emoji: '⏱️' }), btn('setup:g:brand', 'Branding', { emoji: '🎨' }), btn('setup:g:msgs', 'Messages', { emoji: '💬' }),
+        btn('setup:g:ratings', `Rating: ${s.ratings ? 'on' : 'off'}`, { emoji: '⭐', style: onOff(s.ratings) }),
+        btn('setup:g:dm', `Close DM: ${s.dmOnClose ? 'on' : 'off'}`, { emoji: '✉️', style: onOff(s.dmOnClose) })),
+      row(back()),
+    ],
+  };
+}
 
-async function handle(i, ctx) {
-  if (!i.memberPermissions?.has(P.ManageGuild)) return fail(i, 'You need the Manage Server permission.');
-  const o = i.options;
-  const group = o.getSubcommandGroup(false);
-  const sub = o.getSubcommand();
-
-  if (!group) {
-    switch (sub) {
-      case 'view':
-        return i.reply({ embeds: [viewEmbed(ctx)], flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
-      case 'general': {
-        const patch = {};
-        const map = { staff_role: 'staffRoleId', category: 'categoryId', log_channel: 'logChannelId' };
-        for (const [opt, key] of Object.entries(map)) { const v = o.get(opt)?.value; if (v) patch[key] = v; }
-        const nums = { max_open: 'maxOpen', close_delay: 'closeDelaySeconds', auto_close_hours: 'autoCloseHours', auto_close_grace_hours: 'autoCloseGraceHours' };
-        for (const [opt, key] of Object.entries(nums)) { const v = o.getInteger(opt); if (v !== null) patch[key] = v; }
-        for (const [opt, key] of Object.entries({ ratings: 'ratings', dm_on_close: 'dmOnClose' })) { const v = o.getBoolean(opt); if (v !== null) patch[key] = v; }
-        if (!Object.keys(patch).length) return i.reply({ embeds: [viewEmbed(ctx)], flags: MessageFlags.Ephemeral });
-        const r = settings.update(patch);
-        return r.error ? fail(i, r.error) : ok(i, `Saved ${Object.keys(patch).map((k) => settings.DEFS[k].label.toLowerCase()).join(', ')}.`);
-      }
-      case 'branding': {
-        const patch = {};
-        const name = o.getString('name');
-        const color = o.getString('color');
-        if (name !== null) patch.brandName = NONE.test(name) ? null : name;
-        if (color !== null) patch.embedColor = color;
-        if (!Object.keys(patch).length) return fail(i, 'Give a name and/or a colour.');
-        const r = settings.update(patch);
-        return r.error ? fail(i, r.error) : ok(i, `Branding saved: **${ctx.brandName()}** · ${r.values.embedColor}`);
-      }
-      case 'messages':
-        return i.showModal(messagesModal());
-      case 'reset': {
-        const key = o.getString('setting', true);
-        const r = settings.reset(key);
-        return r.error ? fail(i, r.error) : ok(i, `${settings.DEFS[key].label} reset to its default.`);
-      }
-    }
-    return undefined;
+function typesView(ctx) {
+  const list = getTypes();
+  const e = embed(ctx, `🎫 Ticket types (${list.length}/${types.MAX_TYPES})`).setDescription(list.length
+    ? list.map((t, i) => `${i + 1}. ${typeLabel(t)}${t.enabled ? '' : ' *(off)*'} — ${roles(t.role_ids)}${t.description ? `\n   ${t.description}` : ''}`).join('\n').slice(0, 4000)
+    : 'No ticket types yet. Each type is one option on a panel, with its own team, category and form.');
+  const comps = [];
+  if (list.length) {
+    comps.push(row(new StringSelectMenuBuilder().setCustomId('setup:t:pick').setPlaceholder('Pick a ticket type to edit')
+      .addOptions(list.slice(0, 25).map((t) => ({ label: t.name.slice(0, 100), value: String(t.id), description: (t.description || (t.enabled ? 'Enabled' : 'Disabled')).slice(0, 100), ...emojiOpt(t.emoji) })))));
   }
+  comps.push(row(btn('setup:t:new', 'New ticket type', { emoji: '➕', style: ButtonStyle.Success, disabled: list.length >= types.MAX_TYPES }), back()));
+  return { embeds: [e], components: comps };
+}
 
-  if (group === 'panel') return handlePanel(i, ctx, sub);
+function typeView(ctx, t, { confirmDelete = false } = {}) {
+  const open = q.openTickets.all(cfg.guildId).filter((x) => x.type_id === t.id).length;
+  const qs = t.questions?.length ? t.questions : [{ label: `${settings.get().defaultQuestion} *(default)*`, style: 'paragraph', required: true }];
+  const e = embed(ctx, `${t.emoji ? `${t.emoji} ` : ''}${t.name}`)
+    .setDescription(t.description || '*No description*')
+    .addFields(
+      { name: 'Handled by', value: roles(t.role_ids) + (settings.get().staffRoleId ? ` + head staff` : ''), inline: true },
+      { name: 'Category', value: t.category_id ? `<#${t.category_id}>` : '*default*', inline: true },
+      { name: 'Shown', value: `${t.enabled ? 'Yes' : 'No (disabled)'} · ${STYLE_NAMES[t.style]} button`, inline: true },
+      { name: 'Form', value: ['Subject', ...qs.map((x) => `${x.label}${x.required === false ? ' *(optional)*' : ''}`)].map((x) => `• ${x}`).join('\n').slice(0, 1024) },
+      { name: 'Open tickets', value: String(open), inline: true },
+    );
+  if (confirmDelete) {
+    e.addFields({ name: '⚠️ Delete this ticket type?', value: `It disappears from every panel.${open ? ` Its ${open} open ticket(s) stay open; only head staff and admins can handle them.` : ''}` });
+    return { embeds: [e], components: [row(btn(`setup:ty:delok:${t.id}`, 'Yes, delete it', { style: ButtonStyle.Danger }), btn(`setup:ty:view:${t.id}`, 'Cancel'))] };
+  }
+  const roleSel = new RoleSelectMenuBuilder().setCustomId(`setup:ty:roles:${t.id}`).setPlaceholder('Roles that handle this type (none = head staff only)').setMinValues(0).setMaxValues(25);
+  if (t.role_ids.length) roleSel.setDefaultRoles(...t.role_ids.slice(0, 25));
+  const cat = new ChannelSelectMenuBuilder().setCustomId(`setup:ty:cat:${t.id}`).setPlaceholder('Category for its ticket channels (empty = default)')
+    .setChannelTypes(ChannelType.GuildCategory).setMinValues(0).setMaxValues(1);
+  if (t.category_id) cat.setDefaultChannels(t.category_id);
+  const style = new StringSelectMenuBuilder().setCustomId(`setup:ty:style:${t.id}`).setPlaceholder('Button colour (for button panels)')
+    .addOptions(types.STYLES.map((s) => ({ label: `${STYLE_NAMES[s]} button`, value: s, default: s === t.style })));
+  const list = getTypes();
+  const idx = list.findIndex((x) => x.id === t.id);
+  return {
+    embeds: [e],
+    components: [
+      row(roleSel), row(cat), row(style),
+      row(btn(`setup:ty:edit:${t.id}`, 'Name & description', { emoji: '✏️' }), btn(`setup:ty:form:${t.id}`, 'Form questions', { emoji: '📝' }),
+        btn(`setup:ty:toggle:${t.id}`, t.enabled ? 'Disable' : 'Enable', { emoji: t.enabled ? '⏸️' : '▶️', style: t.enabled ? ButtonStyle.Secondary : ButtonStyle.Success }),
+        btn(`setup:ty:up:${t.id}`, 'Up', { emoji: '⬆️', disabled: idx <= 0 }), btn(`setup:ty:down:${t.id}`, 'Down', { emoji: '⬇️', disabled: idx >= list.length - 1 })),
+      row(back('setup:types', 'All types'), btn(`setup:ty:del:${t.id}`, 'Delete', { emoji: '🗑️', style: ButtonStyle.Danger })),
+    ],
+  };
+}
 
-  // ---- /setup type … ----
-  if (sub === 'list') return i.reply({ content: typesText(), flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+function typeModal(t) {
+  return modal(t ? `setup:m:type:${t.id}` : 'setup:m:newtype', t ? `Edit: ${t.name}` : 'New ticket type',
+    input('name', 'Name', TextInputStyle.Short, t?.name, 80, { required: true, placeholder: 'e.g. Miscellaneous Support' }),
+    input('emoji', 'Emoji (optional)', TextInputStyle.Short, t?.emoji, 64, { placeholder: '❓ or <:name:123456789012345678>' }),
+    input('description', 'Description (shown under it in the dropdown)', TextInputStyle.Short, t?.description, 100, { placeholder: 'Use this ticket for any questions or support.' }));
+}
 
-  if (sub === 'add') {
-    const role = o.getRole('role');
-    const r = types.createType({
-      name: o.getString('name', true), emoji: o.getString('emoji'), description: o.getString('description'),
-      category_id: o.getChannel('category')?.id || null, style: o.getString('color') || 'Primary',
-      enabled: o.getBoolean('enabled') ?? true, role_ids: role ? [role.id] : [], questions: null,
+function formModal(t) {
+  return modal(`setup:m:form:${t.id}`, `Form: ${t.name}`,
+    input('questions', 'One question per line (up to 4)', TextInputStyle.Paragraph, types.questionsToText(t.questions), 1000,
+      { placeholder: 'Question | short or long | required or optional | hint' }));
+}
+
+function panelsView(ctx) {
+  const list = ctx.listPanels();
+  const s = settings.get();
+  const e = embed(ctx, '📋 Panels').setDescription(list.length
+    ? list.map((p) => `• <#${p.channel_id}> — **${p.title || s.panelTitle}** · ${p.mode === 'select' ? 'dropdown' : 'buttons'}\n   ${p.types.map((id) => getType(id)?.name).filter(Boolean).join(', ') || '*no types*'}`).join('\n').slice(0, 4000)
+    : 'A panel is the message people use to open a ticket: a dropdown (or buttons) with the ticket types you choose. Make one per purpose, e.g. **Support** and **Reports**.');
+  const comps = [];
+  if (list.length) {
+    comps.push(row(new StringSelectMenuBuilder().setCustomId('setup:p:pick').setPlaceholder('Pick a panel to edit')
+      .addOptions(list.slice(0, 25).map((p) => ({ label: (p.title || s.panelTitle).slice(0, 100), value: p.message_id, description: `#${p.channel_name}`.slice(0, 100) })))));
+  }
+  comps.push(row(btn('setup:p:new', 'New panel', { emoji: '➕', style: ButtonStyle.Success, disabled: !getTypes().length }), back()));
+  if (!getTypes().length) e.addFields({ name: 'First', value: 'Create your ticket types, then come back here.' });
+  return { embeds: [e], components: comps };
+}
+
+// Panel builder: pick channel, types and style; "Edit text" for the rest; the preview updates as you go.
+function builderView(ctx, d, { confirmDelete = false } = {}) {
+  const chosen = new Set(d.type_ids);
+  const ready = !!d.channelId && chosen.size > 0;
+  const info = embed(ctx, d.editing ? '📋 Edit panel' : '📋 New panel').setDescription([
+    d.editing ? `Posted in <#${d.channelId}>.` : `**Channel:** ${d.channelId ? `<#${d.channelId}>` : '*pick one below*'}`,
+    `**Ticket types:** ${d.type_ids.map((id) => getType(id)?.name).filter(Boolean).join(', ') || '*pick at least one below*'}`,
+    `**Style:** ${d.mode === 'select' ? 'dropdown menu' : 'buttons'}${d.show_list ? ' · types also listed in the text' : ''}`,
+    '', 'Preview of the panel message ⬇️ — use **Edit text** for the title, text, colour, footer and dropdown placeholder.',
+  ].join('\n'));
+  const parsed = panels.parse({ ...d, type_ids: JSON.stringify(d.type_ids), show_list: d.show_list ? 1 : 0 });
+  const preview = ctx.buildPanel(parsed);
+  const previewEmbed = EmbedBuilder.from(preview.embeds[0]);
+  const opts = panels.typesOf(parsed);
+  if (opts.length) {
+    previewEmbed.addFields({
+      name: d.mode === 'select' ? `▾ ${d.placeholder || 'Select a ticket type'}` : 'Buttons',
+      value: opts.map((t) => `${t.emoji ? `${t.emoji} ` : ''}**${t.name}**${d.mode === 'select' && t.description ? ` — ${t.description}` : ''}`).join('\n').slice(0, 1024),
     });
-    if (r.error) return fail(i, r.error);
-    const hint = getTypes().length === 1 && !q.listPanels.all().length ? '\nNext: `/setup type form` to set its questions, then `/setup panel create` to post a panel.' : '';
-    return ok(i, `Created ${typeLabel(r.type)} — handled by ${roleList(r.type.role_ids)}.${hint}`);
+  }
+  if (confirmDelete) {
+    return { embeds: [info.setFooter({ text: 'Delete this panel? The message is removed from Discord.' }), previewEmbed],
+      components: [row(btn('setup:pd:delok', 'Yes, delete it', { style: ButtonStyle.Danger }), btn('setup:pd:view', 'Cancel'))] };
+  }
+  const comps = [];
+  if (!d.editing) {
+    const ch = new ChannelSelectMenuBuilder().setCustomId('setup:pd:channel').setPlaceholder('Channel to post the panel in')
+      .setChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setMinValues(1).setMaxValues(1);
+    if (d.channelId) ch.setDefaultChannels(d.channelId);
+    comps.push(row(ch));
+  }
+  const all = getTypes().slice(0, 25);
+  if (all.length) comps.push(row(new StringSelectMenuBuilder().setCustomId('setup:pd:types').setPlaceholder('Ticket types on this panel')
+    .setMinValues(1).setMaxValues(all.length).addOptions(all.map((t) => ({
+      label: t.name.slice(0, 100), value: String(t.id), default: chosen.has(t.id),
+      description: (t.enabled ? t.description || 'No description' : 'Disabled — enable it under Ticket types').slice(0, 100), ...emojiOpt(t.emoji),
+    })))));
+  comps.push(row(new StringSelectMenuBuilder().setCustomId('setup:pd:mode').addOptions(
+    { label: 'Dropdown menu', value: 'select', description: 'One menu listing the types with their descriptions', default: d.mode === 'select' },
+    { label: 'Buttons', value: 'buttons', description: 'One button per type', default: d.mode === 'buttons' },
+  )));
+  comps.push(row(
+    btn('setup:pd:save', d.editing ? 'Save changes' : 'Post panel', { emoji: '✅', style: ButtonStyle.Success, disabled: !ready }),
+    btn('setup:pd:text', 'Edit text', { emoji: '✏️', style: ButtonStyle.Primary }),
+    btn('setup:pd:list', d.show_list ? 'Type list: on' : 'Type list: off', { emoji: '📃', style: d.show_list ? ButtonStyle.Success : ButtonStyle.Secondary }),
+    ...(d.editing ? [btn('setup:pd:del', 'Delete', { emoji: '🗑️', style: ButtonStyle.Danger })] : []),
+    back('setup:panels', 'Cancel'),
+  ));
+  return { embeds: [info, previewEmbed], components: comps };
+}
+
+function panelTextModal(d) {
+  const s = settings.get();
+  return modal('setup:m:ptext', 'Panel text',
+    input('title', 'Title', TextInputStyle.Short, d.title ?? s.panelTitle, 256, { required: true }),
+    input('description', 'Text (**bold**, *italics* and new lines work)', TextInputStyle.Paragraph, d.description ?? s.panelDescription, 4000, { required: true }),
+    input('placeholder', 'Dropdown placeholder', TextInputStyle.Short, d.placeholder ?? 'Select a ticket type', 150),
+    input('color', 'Side colour, e.g. #4caf50 (empty = default)', TextInputStyle.Short, d.color, 7),
+    input('footer', 'Footer (optional)', TextInputStyle.Short, d.footer, 2048));
+}
+
+function blacklistView(ctx) {
+  const list = q.listBlacklist.all();
+  const e = embed(ctx, '🚫 Blacklist').setDescription(list.length
+    ? list.slice(0, 30).map((b) => `• <@${b.user_id}>${b.reason ? ` — ${b.reason}` : ''} *(by ${b.added_by || '—'})*`).join('\n') + (list.length > 30 ? `\n…and ${list.length - 30} more (see the dashboard)` : '')
+    : 'Nobody is blocked. Blocked users can\'t open tickets.');
+  const comps = [row(new UserSelectMenuBuilder().setCustomId('setup:bl:add').setPlaceholder('🚫 Block a user…').setMaxValues(1))];
+  if (list.length) {
+    comps.push(row(new StringSelectMenuBuilder().setCustomId('setup:bl:remove').setPlaceholder('✅ Unblock…').setMaxValues(Math.min(list.length, 25))
+      .addOptions(list.slice(0, 25).map((b) => ({ label: (b.user_name || b.user_id).slice(0, 100), value: b.user_id, description: (b.reason || 'No reason').slice(0, 100) })))));
+  }
+  comps.push(row(back()));
+  return { embeds: [e], components: comps };
+}
+
+function statsView(ctx) {
+  const s = ctx.weekStats();
+  return {
+    embeds: [embed(ctx, '📊 Last 7 days').addFields(
+      { name: 'Opened', value: String(s.opened), inline: true },
+      { name: 'Closed', value: String(s.closed), inline: true },
+      { name: 'Open now', value: String(s.open), inline: true },
+      { name: 'Avg first response', value: ctx.fmtDur(s.frt), inline: true },
+      { name: 'Avg rating', value: s.rating ? `${s.rating.toFixed(2)} ★` : '—', inline: true },
+    ).setDescription(`[Full analytics on the dashboard](${cfg.baseUrl}/#/analytics)`)],
+    components: [row(back())],
+  };
+}
+
+// ---------- entry points ----------
+const fail = (i, msg) => i.reply({ content: `❌ ${msg}`, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+
+async function open(i, ctx) {
+  if (!i.memberPermissions?.has(P.ManageGuild)) return fail(i, 'You need the Manage Server permission.');
+  return i.reply({ ...homeView(ctx), flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+}
+
+// Show a screen in place of the current one (buttons, menus, and forms opened from the panel).
+const show = (i, view) => i.update({ content: '', ...view, allowedMentions: { parse: [] } });
+// Apply a settings change, then re-show `view`; on a validation error say why and leave the screen alone.
+async function apply(i, result, view) {
+  if (result?.error) return fail(i, result.error);
+  return show(i, view());
+}
+const num = (i, k) => {
+  const v = i.fields.getTextInputValue(k).trim();
+  return v === '' ? null : Number(v);
+};
+
+async function route(i, ctx) {
+  if (!i.memberPermissions?.has(P.ManageGuild)) return fail(i, 'You need the Manage Server permission.');
+  const [, a, b, c] = i.customId.split(':');
+  const sess = session(i.user.id);
+  const v = i.values;
+
+  // navigation
+  if (a === 'home') return show(i, homeView(ctx));
+  if (a === 'general') return show(i, generalView(ctx));
+  if (a === 'types') return show(i, typesView(ctx));
+  if (a === 'panels') return show(i, panelsView(ctx));
+  if (a === 'blacklist') return show(i, blacklistView(ctx));
+  if (a === 'stats') return show(i, statsView(ctx));
+  const G = () => generalView(ctx);
+
+  // general
+  if (a === 'g') {
+    switch (b) {
+      case 'staff': return apply(i, settings.update({ staffRoleId: v[0] || null }), G);
+      case 'cat': return apply(i, settings.update({ categoryId: v[0] || null }), G);
+      case 'log': return apply(i, settings.update({ logChannelId: v[0] || null }), G);
+      case 'ratings': return apply(i, settings.update({ ratings: !settings.get().ratings }), G);
+      case 'dm': return apply(i, settings.update({ dmOnClose: !settings.get().dmOnClose }), G);
+      case 'limits': {
+        const s = settings.get();
+        return i.showModal(modal('setup:m:limits', 'Limits & closing',
+          input('maxOpen', 'Open tickets allowed per user (1–25)', TextInputStyle.Short, s.maxOpen, 2, { required: true }),
+          input('closeDelaySeconds', 'Seconds before a closed channel is deleted', TextInputStyle.Short, s.closeDelaySeconds, 2, { required: true }),
+          input('autoCloseHours', 'Inactivity warning after hours (0 = off)', TextInputStyle.Short, s.autoCloseHours, 3, { required: true }),
+          input('autoCloseGraceHours', 'Then close after hours', TextInputStyle.Short, s.autoCloseGraceHours, 3, { required: true })));
+      }
+      case 'brand': {
+        const s = settings.get();
+        return i.showModal(modal('setup:m:brand', 'Branding',
+          input('brandName', 'Brand name (empty = server name)', TextInputStyle.Short, s.brandName, 60, { placeholder: ctx.guild()?.name || '' }),
+          input('embedColor', 'Embed colour, e.g. #85a16b', TextInputStyle.Short, s.embedColor, 7, { required: true })));
+      }
+      case 'msgs': {
+        const s = settings.get();
+        return i.showModal(modal('setup:m:msgs', 'Messages',
+          input('panelTitle', 'Default panel title', TextInputStyle.Short, s.panelTitle, 256, { required: true }),
+          input('panelDescription', 'Default panel text', TextInputStyle.Paragraph, s.panelDescription, 1000, { required: true }),
+          input('welcomeMessage', 'Line under a new ticket (empty = none)', TextInputStyle.Short, s.welcomeMessage, 200),
+          input('defaultQuestion', 'Question for types with no form of their own', TextInputStyle.Short, s.defaultQuestion, 45, { required: true })));
+      }
+    }
   }
 
-  const type = getType(o.getString('type', true)) || getTypes().find((t) => t.name.toLowerCase() === o.getString('type', true).toLowerCase());
-  if (!type) return fail(i, 'Unknown ticket type. Pick one from the list.');
+  // ticket types
+  if (a === 't') {
+    if (b === 'pick') { const t = getType(v[0]); return t ? show(i, typeView(ctx, t)) : show(i, typesView(ctx)); }
+    if (b === 'new') return i.showModal(typeModal(null));
+  }
+  if (a === 'ty') {
+    const t = getType(c);
+    if (!t) return show(i, typesView(ctx));
+    const T = () => typeView(ctx, getType(t.id));
+    switch (b) {
+      case 'view': return show(i, T());
+      case 'roles': return apply(i, types.updateType(t.id, { role_ids: v }), T);
+      case 'cat': return apply(i, types.updateType(t.id, { category_id: v[0] || null }), T);
+      case 'style': return apply(i, types.updateType(t.id, { style: v[0] }), T);
+      case 'toggle': return apply(i, types.updateType(t.id, { enabled: !t.enabled }), T);
+      case 'up': case 'down': types.moveType(t.id, b); return show(i, T());
+      case 'edit': return i.showModal(typeModal(t));
+      case 'form': return i.showModal(formModal(t));
+      case 'del': return show(i, typeView(ctx, t, { confirmDelete: true }));
+      case 'delok': types.deleteType(t.id); return show(i, typesView(ctx));
+    }
+  }
 
-  switch (sub) {
-    case 'edit': {
-      const patch = {};
-      const name = o.getString('name');
-      const emoji = o.getString('emoji');
-      const desc = o.getString('description');
-      if (name !== null) patch.name = name;
-      if (emoji !== null) patch.emoji = NONE.test(emoji) ? null : emoji;
-      if (desc !== null) patch.description = NONE.test(desc) ? null : desc;
-      if (o.getChannel('category')) patch.category_id = o.getChannel('category').id;
-      if (o.getBoolean('clear_category')) patch.category_id = null;
-      if (o.getString('color')) patch.style = o.getString('color');
-      if (o.getBoolean('enabled') !== null) patch.enabled = o.getBoolean('enabled');
-      if (!Object.keys(patch).length) return fail(i, 'Nothing to change — pick at least one option.');
-      const r = types.updateType(type.id, patch);
-      return r.error ? fail(i, r.error) : ok(i, `Saved ${typeLabel(r.type)}.`);
+  // panels
+  if (a === 'p') {
+    if (b === 'new') {
+      sess.panel = { editing: null, channelId: null, title: null, description: null, placeholder: null, footer: null, color: null, mode: 'select', show_list: false, type_ids: [] };
+      return show(i, builderView(ctx, sess.panel));
     }
-    case 'roles': {
-      const action = o.getString('action', true);
-      const role = o.getRole('role');
-      if (action !== 'clear' && !role) return fail(i, 'Pick a role.');
-      let ids = type.role_ids;
-      if (action === 'add') ids = [...new Set([...ids, role.id])];
-      if (action === 'remove') ids = ids.filter((r) => r !== role.id);
-      if (action === 'clear') ids = [];
-      const r = types.updateType(type.id, { role_ids: ids });
-      return r.error ? fail(i, r.error) : ok(i, `${typeLabel(r.type)} is handled by ${roleList(r.type.role_ids)}.`
-        + ' New tickets use this right away; open tickets keep their current access until transferred.');
+    if (b === 'pick') {
+      const p = ctx.listPanels().find((x) => x.message_id === v[0]);
+      if (!p) return show(i, panelsView(ctx));
+      sess.panel = { editing: p.message_id, channelId: p.channel_id, title: p.title, description: p.description, placeholder: p.placeholder,
+        footer: p.footer, color: p.color, mode: p.mode, show_list: p.show_list, type_ids: p.type_ids || p.types };
+      return show(i, builderView(ctx, sess.panel));
     }
-    case 'form':
-      return i.showModal(formModal(type));
-    case 'move':
-      types.moveType(type.id, o.getString('direction', true));
-      return ok(i, `Moved ${typeLabel(type)} ${o.getString('direction', true)}.`);
-    case 'delete': {
-      const open = q.openTickets.all(cfg.guildId).filter((t) => t.type_id === type.id).length;
-      types.deleteType(type.id);
-      return ok(i, `Deleted ${typeLabel(type)}.${open ? ` Its ${open} open ticket(s) stay open; only head staff and admins can handle them now.` : ''}`);
+  }
+  if (a === 'pd') {
+    const d = sess.panel;
+    if (!d) return show(i, panelsView(ctx)); // session expired
+    const B = () => builderView(ctx, d);
+    switch (b) {
+      case 'view': return show(i, B());
+      case 'channel': d.channelId = v[0]; return show(i, B());
+      case 'types': { const set = new Set(v.map(Number)); d.type_ids = getTypes().map((t) => t.id).filter((id) => set.has(id)); return show(i, B()); }
+      case 'mode': d.mode = v[0]; return show(i, B());
+      case 'list': d.show_list = !d.show_list; return show(i, B());
+      case 'text': return i.showModal(panelTextModal(d));
+      case 'del': return show(i, builderView(ctx, d, { confirmDelete: true }));
+      case 'delok': await ctx.deletePanel(d.editing); sess.panel = null; return show(i, panelsView(ctx));
+      case 'save': {
+        const { row: r, error } = panels.validate(d);
+        if (error) return fail(i, error);
+        await i.deferUpdate();
+        try {
+          if (d.editing) await ctx.updatePanel(d.editing, r);
+          else await ctx.postPanel(d.channelId, r);
+        } catch (err) {
+          return i.followUp({ content: `❌ Couldn't ${d.editing ? 'update' : 'post'} the panel in <#${d.channelId}>: ${err.message}. Does the bot have Send Messages and Embed Links there?`, flags: MessageFlags.Ephemeral });
+        }
+        const where = d.channelId;
+        const edited = !!d.editing;
+        sess.panel = null;
+        const view = panelsView(ctx);
+        view.embeds[0].setFooter({ text: edited ? 'Panel updated.' : 'Panel posted.' });
+        await i.editReply({ content: `✅ Panel ${edited ? 'updated' : 'posted'} in <#${where}>.`, ...view, allowedMentions: { parse: [] } });
+        return undefined;
+      }
+    }
+  }
+
+  // blacklist
+  if (a === 'bl') {
+    if (b === 'add') {
+      const u = i.users.first();
+      if (!u) return show(i, blacklistView(ctx));
+      if (u.bot) return fail(i, 'Bots can\'t open tickets anyway.');
+      return i.showModal(modal(`setup:m:bl:${u.id}`, `Block ${u.username}`, input('reason', 'Reason (optional, shown to them)', TextInputStyle.Short, '', 200)));
+    }
+    if (b === 'remove') { for (const id of v) q.removeBlacklist.run(id); return show(i, blacklistView(ctx)); }
+  }
+
+  // forms (modals)
+  if (a === 'm') {
+    switch (b) {
+      case 'limits':
+        return apply(i, settings.update(Object.fromEntries(['maxOpen', 'closeDelaySeconds', 'autoCloseHours', 'autoCloseGraceHours'].map((k) => [k, num(i, k)]))), G);
+      case 'brand':
+        return apply(i, settings.update({ brandName: i.fields.getTextInputValue('brandName').trim() || null, embedColor: i.fields.getTextInputValue('embedColor').trim() }), G);
+      case 'msgs': {
+        const f = (k) => i.fields.getTextInputValue(k).trim();
+        return apply(i, settings.update({ panelTitle: f('panelTitle') || null, panelDescription: f('panelDescription') || null, welcomeMessage: f('welcomeMessage'), defaultQuestion: f('defaultQuestion') || null }), G);
+      }
+      case 'newtype': {
+        const r = types.createType({ name: i.fields.getTextInputValue('name'), emoji: i.fields.getTextInputValue('emoji'), description: i.fields.getTextInputValue('description'), role_ids: [], questions: null });
+        return r.error ? fail(i, r.error) : show(i, typeView(ctx, r.type));
+      }
+      case 'type': {
+        const t = getType(c);
+        if (!t) return show(i, typesView(ctx));
+        const r = types.updateType(t.id, { name: i.fields.getTextInputValue('name'), emoji: i.fields.getTextInputValue('emoji') || null, description: i.fields.getTextInputValue('description') || null });
+        return r.error ? fail(i, r.error) : show(i, typeView(ctx, r.type));
+      }
+      case 'form': {
+        const t = getType(c);
+        if (!t) return show(i, typesView(ctx));
+        const qs = types.textToQuestions(i.fields.getTextInputValue('questions'));
+        if (qs.length > types.MAX_QUESTIONS) return fail(i, `Up to ${types.MAX_QUESTIONS} questions (one per line).`);
+        const r = types.updateType(t.id, { questions: qs.length ? qs : null });
+        return r.error ? fail(i, r.error) : show(i, typeView(ctx, r.type));
+      }
+      case 'ptext': {
+        const d = sess.panel;
+        if (!d) return show(i, panelsView(ctx));
+        const f = (k) => i.fields.getTextInputValue(k).trim() || null;
+        const color = f('color');
+        if (color && !/^#?[0-9a-f]{6}$/i.test(color)) return fail(i, 'Colour must be a hex colour like #4caf50');
+        Object.assign(d, { title: f('title'), description: f('description'), placeholder: f('placeholder'), footer: f('footer'), color: color ? `#${color.replace(/^#/, '').toLowerCase()}` : null });
+        return show(i, builderView(ctx, d));
+      }
+      case 'bl': {
+        const u = await ctx.lookupUser(c);
+        q.addBlacklist.run({ user_id: c, user_name: u?.name || null, reason: i.fields.getTextInputValue('reason').trim() || null, added_by: i.user.globalName || i.user.username, created_at: Date.now() });
+        return show(i, blacklistView(ctx));
+      }
     }
   }
   return undefined;
 }
 
-// ---- /setup panel … ----
-// create/edit run as a short wizard: slash options (channel, style, colour) → form (text) → menu (ticket types).
-const drafts = new Map(); // id -> draft, kept 30 minutes
-function newDraft(d) {
-  const id = crypto.randomBytes(6).toString('hex');
-  drafts.set(id, { ...d, at: Date.now() });
-  for (const [k, v] of drafts) if (Date.now() - v.at > 30 * 60_000) drafts.delete(k);
-  return id;
-}
-
-function panelModal(id, d) {
-  const s = settings.get();
-  return new ModalBuilder().setCustomId(`setup:panelmodal:${id}`).setTitle(d.editing ? 'Edit panel' : 'New panel').addComponents(
-    input('title', 'Title', TextInputStyle.Short, d.title ?? s.panelTitle, 256, true),
-    input('description', 'Text (**bold**, *italics* and new lines work)', TextInputStyle.Paragraph, d.description ?? s.panelDescription, 4000, true),
-    input('placeholder', d.mode === 'select' ? 'Dropdown placeholder' : 'Dropdown placeholder (dropdowns only)', TextInputStyle.Short, d.placeholder ?? 'Select a ticket type', 150),
-    input('footer', 'Footer (optional)', TextInputStyle.Short, d.footer, 2048),
-  );
-}
-
-function typePicker(id, d) {
-  const list = getTypes();
-  const chosen = new Set(d.type_ids || []);
-  return new ActionRowBuilder().addComponents(new StringSelectMenuBuilder().setCustomId(`setup:paneltypes:${id}`)
-    .setPlaceholder('Ticket types on this panel').setMinValues(1).setMaxValues(Math.min(list.length, panels.MAX_OPTIONS))
-    .addOptions(list.slice(0, panels.MAX_OPTIONS).map((t) => ({
-      label: t.name.slice(0, 100), value: String(t.id), default: chosen.has(t.id),
-      ...(t.description ? { description: t.description.slice(0, 100) } : {}),
-      ...(t.emoji && !t.emoji.startsWith('<') ? { emoji: { name: t.emoji } } : {}),
-    }))));
-}
-
-function lookOptions(i, d) {
-  const style = i.options.getString('style');
-  const color = i.options.getString('color');
-  const list = i.options.getBoolean('list_types');
-  if (style) d.mode = style;
-  if (color !== null) {
-    if (NONE.test(color)) d.color = null;
-    else if (!/^#?[0-9a-f]{6}$/i.test(color.trim())) return 'Colour must be a hex colour like #4caf50';
-    else d.color = `#${color.trim().replace(/^#/, '').toLowerCase()}`;
-  }
-  if (list !== null) d.show_list = list;
-  return null;
-}
-
-async function handlePanel(i, ctx, sub) {
-  if (sub === 'list') return i.reply({ content: panelsText(ctx), flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
-  if (sub === 'create') {
-    if (!getTypes().length) return fail(i, 'Create ticket types first: `/setup type add`.');
-    const channel = i.options.getChannel('channel') || i.channel;
-    const d = { channelId: channel.id, mode: 'select', color: null, show_list: false, type_ids: [] };
-    const err = lookOptions(i, d);
-    if (err) return fail(i, err);
-    return i.showModal(panelModal(newDraft(d), d));
-  }
-  const p = ctx.listPanels().find((x) => x.message_id === i.options.getString('panel', true));
-  if (!p) return fail(i, 'Unknown panel. Pick one from the list.');
-  if (sub === 'delete') {
-    await ctx.deletePanel(p.message_id);
-    return ok(i, `Deleted the panel in <#${p.channel_id}>.`);
-  }
-  // edit
-  const d = { editing: p.message_id, channelId: p.channel_id, mode: p.mode, color: p.color, show_list: p.show_list,
-    title: p.title, description: p.description, placeholder: p.placeholder, footer: p.footer, type_ids: p.type_ids || p.types };
-  const err = lookOptions(i, d);
-  if (err) return fail(i, err);
-  return i.showModal(panelModal(newDraft(d), d));
-}
-
-// Dropdowns that belong to /setup. Returns true if handled.
-async function handleComponent(i, ctx) {
-  if (!i.customId.startsWith('setup:paneltypes:')) return false;
-  if (!i.memberPermissions?.has(P.ManageGuild)) { await fail(i, 'You need the Manage Server permission.'); return true; }
-  const id = i.customId.split(':')[2];
-  const d = drafts.get(id);
-  if (!d) { await i.update({ content: '❌ This setup timed out. Run the command again.', components: [] }); return true; }
-  // Keep the ticket types' own order.
-  const picked = new Set(i.values.map(Number));
-  const typeIds = getTypes().map((t) => t.id).filter((tid) => picked.has(tid));
-  const { row, error } = panels.validate({ ...d, type_ids: typeIds });
-  if (error) { await i.update({ content: `❌ ${error}`, components: [typePicker(id, d)] }); return true; }
-  try {
-    if (d.editing) await ctx.updatePanel(d.editing, row);
-    else await ctx.postPanel(d.channelId, row);
-  } catch (err) {
-    await i.update({ content: `❌ Couldn't ${d.editing ? 'update' : 'post'} the panel in <#${d.channelId}>: ${err.message}`, components: [] });
-    return true;
-  }
-  drafts.delete(id);
-  const names = typeIds.map((tid) => getType(tid)?.name).join(', ');
-  await i.update({ content: `✅ Panel ${d.editing ? 'updated' : 'posted'} in <#${d.channelId}> with: ${names}.`, components: [], allowedMentions: { parse: [] } });
-  return true;
-}
-
-// Modal submits that belong to /setup. Returns true if handled.
-async function handleModal(i) {
-  if (!i.customId.startsWith('setup:')) return false;
-  if (!i.memberPermissions?.has(P.ManageGuild)) { await fail(i, 'You need the Manage Server permission.'); return true; }
-  if (i.customId === 'setup:messages') {
-    const patch = {};
-    for (const k of ['panelTitle', 'panelDescription', 'defaultQuestion']) patch[k] = i.fields.getTextInputValue(k).trim() || null;
-    patch.welcomeMessage = i.fields.getTextInputValue('welcomeMessage').trim(); // empty = no line (not the default)
-    const r = settings.update(patch);
-    await (r.error ? fail(i, r.error) : ok(i, 'Messages saved. Posted panels have been updated.'));
-    return true;
-  }
-  if (i.customId.startsWith('setup:panelmodal:')) {
-    const id = i.customId.split(':')[2];
-    const d = drafts.get(id);
-    if (!d) { await fail(i, 'This setup timed out. Run the command again.'); return true; }
-    for (const k of ['title', 'description', 'placeholder', 'footer']) d[k] = i.fields.getTextInputValue(k).trim() || null;
-    if (!getTypes().length) { await fail(i, 'There are no ticket types. Create one with `/setup type add` first.'); return true; }
-    await i.reply({
-      content: `Now pick the ticket types for this panel in <#${d.channelId}> (they appear in the same order as your ticket types; use \`/setup type move\` to reorder).`,
-      components: [typePicker(id, d)], flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] },
-    });
-    return true;
-  }
-  if (i.customId.startsWith('setup:form:')) {
-    const type = getType(i.customId.split(':')[2]);
-    if (!type) { await fail(i, 'That ticket type no longer exists.'); return true; }
-    const questions = types.textToQuestions(i.fields.getTextInputValue('questions'));
-    if (questions.length > types.MAX_QUESTIONS) { await fail(i, `Up to ${types.MAX_QUESTIONS} questions (one per line).`); return true; }
-    const r = types.updateType(type.id, { questions: questions.length ? questions : null });
-    await (r.error ? fail(i, r.error)
-      : ok(i, `Form for ${typeLabel(r.type)} saved: Subject + ${questions.length ? questions.map((x) => `“${x.label}”`).join(', ') : `the default question (“${settings.get().defaultQuestion}”)`}.`));
-    return true;
-  }
-  return false;
-}
-
-module.exports = { command, handle, handleModal, handleComponent };
+module.exports = { command, open, route };
