@@ -67,13 +67,57 @@ CREATE TABLE IF NOT EXISTS panels (
   title       TEXT,
   description TEXT
 );
+
+-- Saved replies staff can insert from the dashboard or send with /snippet.
+CREATE TABLE IF NOT EXISTS snippets (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  name        TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  content     TEXT NOT NULL,
+  updated_by  TEXT,
+  updated_at  INTEGER NOT NULL
+);
+
+-- Users who may not open tickets.
+CREATE TABLE IF NOT EXISTS blacklist (
+  user_id     TEXT PRIMARY KEY,
+  user_name   TEXT,
+  reason      TEXT,
+  added_by    TEXT,
+  created_at  INTEGER NOT NULL
+);
 `);
 
-// ---- Migrations for databases created by v1 ----
-const ticketCols = new Set(db.prepare('PRAGMA table_info(tickets)').all().map((c) => c.name));
-if (!ticketCols.has('type_id')) db.exec('ALTER TABLE tickets ADD COLUMN type_id INTEGER');
-if (!ticketCols.has('type_name')) db.exec('ALTER TABLE tickets ADD COLUMN type_name TEXT');
-db.exec('CREATE INDEX IF NOT EXISTS idx_tickets_type ON tickets (guild_id, type_id, id DESC)');
+// ---- Migrations (older databases are upgraded in place) ----
+function addColumns(table, cols) {
+  const have = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
+  for (const [name, def] of Object.entries(cols)) if (!have.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${def}`);
+}
+addColumns('tickets', {
+  type_id: 'INTEGER',
+  type_name: 'TEXT',
+  priority: "TEXT NOT NULL DEFAULT 'normal'",
+  first_response_at: 'INTEGER',
+  closed_by_id: 'TEXT',
+  claimed_at: 'INTEGER',
+  rating: 'INTEGER',
+  rated_at: 'INTEGER',
+  stale_warned_at: 'INTEGER',
+  answers: 'TEXT', // JSON [{q, a}] from the opening form
+});
+addColumns('messages', {
+  is_note: 'INTEGER NOT NULL DEFAULT 0', // internal staff note: dashboard only, never sent to Discord
+  edited_at: 'INTEGER',
+  deleted: 'INTEGER NOT NULL DEFAULT 0',
+});
+addColumns('ticket_types', {
+  questions: 'TEXT', // JSON [{label, style, required, placeholder}] — extra form fields
+});
+db.exec(`
+CREATE INDEX IF NOT EXISTS idx_tickets_type    ON tickets (guild_id, type_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_tickets_created ON tickets (guild_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_tickets_closed  ON tickets (guild_id, closed_at);
+CREATE INDEX IF NOT EXISTS idx_messages_author ON messages (author_id, created_at);
+`);
 
 // Seed one type on first run so the panel works out of the box.
 if (db.prepare('SELECT COUNT(*) AS n FROM ticket_types').get().n === 0) {
@@ -81,25 +125,45 @@ if (db.prepare('SELECT COUNT(*) AS n FROM ticket_types').get().n === 0) {
     .run('General Support', '🎫', 'Questions and general help', JSON.stringify([cfg.staffRoleId]));
 }
 
+const PRIORITIES = ['low', 'normal', 'high', 'urgent'];
+
 const q = {
   insertTicket: db.prepare(`
-    INSERT INTO tickets (guild_id, user_id, user_name, user_avatar, subject, type_id, type_name, created_at, last_activity)
-    VALUES (@guild_id, @user_id, @user_name, @user_avatar, @subject, @type_id, @type_name, @created_at, @created_at)`),
+    INSERT INTO tickets (guild_id, user_id, user_name, user_avatar, subject, type_id, type_name, answers, created_at, last_activity)
+    VALUES (@guild_id, @user_id, @user_name, @user_avatar, @subject, @type_id, @type_name, @answers, @created_at, @created_at)`),
   setChannel: db.prepare(`UPDATE tickets SET channel_id = ? WHERE id = ?`),
   deleteTicket: db.prepare(`DELETE FROM tickets WHERE id = ?`),
   getTicket: db.prepare(`SELECT * FROM tickets WHERE id = ?`),
   openTickets: db.prepare(`SELECT id, channel_id, user_id, type_id FROM tickets WHERE guild_id = ? AND status = 'open'`),
   countOpenByUser: db.prepare(`SELECT COUNT(*) AS n FROM tickets WHERE guild_id = ? AND user_id = ? AND status = 'open'`),
-  claim: db.prepare(`UPDATE tickets SET claimed_by = @claimed_by, claimed_by_name = @claimed_by_name WHERE id = @id AND status = 'open'`),
+  userHistory: db.prepare(`
+    SELECT COUNT(*) AS total, COALESCE(SUM(status = 'open'), 0) AS open, ROUND(AVG(rating), 2) AS avg_rating
+    FROM tickets WHERE guild_id = ? AND user_id = ?`),
+  claim: db.prepare(`
+    UPDATE tickets SET claimed_by = @claimed_by, claimed_by_name = @claimed_by_name, claimed_at = @at
+    WHERE id = @id AND status = 'open' AND (claimed_by IS NULL OR @force = 1)`),
+  unclaim: db.prepare(`UPDATE tickets SET claimed_by = NULL, claimed_by_name = NULL, claimed_at = NULL WHERE id = ? AND status = 'open' AND claimed_by IS NOT NULL`),
+  setPriority: db.prepare(`UPDATE tickets SET priority = ? WHERE id = ? AND status = 'open'`),
+  setSubject: db.prepare(`UPDATE tickets SET subject = ? WHERE id = ?`),
+  setType: db.prepare(`UPDATE tickets SET type_id = @type_id, type_name = @type_name WHERE id = @id AND status = 'open'`),
+  setFirstResponse: db.prepare(`UPDATE tickets SET first_response_at = ? WHERE id = ? AND first_response_at IS NULL`),
+  setStaleWarned: db.prepare(`UPDATE tickets SET stale_warned_at = ? WHERE id = ?`),
+  staleCandidates: db.prepare(`SELECT * FROM tickets WHERE guild_id = ? AND status = 'open' AND last_activity < ?`),
+  rate: db.prepare(`UPDATE tickets SET rating = ?, rated_at = ? WHERE id = ? AND user_id = ? AND status = 'closed' AND rating IS NULL`),
   close: db.prepare(`
-    UPDATE tickets SET status = 'closed', closed_at = @closed_at, closed_by = @closed_by, close_reason = @close_reason
+    UPDATE tickets SET status = 'closed', closed_at = @closed_at, closed_by = @closed_by, closed_by_id = @closed_by_id, close_reason = @close_reason
     WHERE id = @id AND status = 'open'`),
   insertMessage: db.prepare(`
     INSERT OR IGNORE INTO messages
-      (id, ticket_id, author_id, author_name, author_avatar, content, attachments, is_staff, via_web, created_at)
+      (id, ticket_id, author_id, author_name, author_avatar, content, attachments, is_staff, via_web, is_note, created_at)
     VALUES
-      (@id, @ticket_id, @author_id, @author_name, @author_avatar, @content, @attachments, @is_staff, @via_web, @created_at)`),
-  bumpTicket: db.prepare(`UPDATE tickets SET last_activity = ?, message_count = message_count + 1 WHERE id = ?`),
+      (@id, @ticket_id, @author_id, @author_name, @author_avatar, @content, @attachments, @is_staff, @via_web, @is_note, @created_at)`),
+  // Human messages count as activity (inactivity timer resets); system lines and notes only bump the counter.
+  bumpTicket: db.prepare(`UPDATE tickets SET last_activity = ?, stale_warned_at = NULL, message_count = message_count + 1 WHERE id = ?`),
+  bumpCount: db.prepare(`UPDATE tickets SET message_count = message_count + 1 WHERE id = ?`),
+  getMessage: db.prepare(`SELECT * FROM messages WHERE id = ?`),
+  editMessage: db.prepare(`UPDATE messages SET content = ?, edited_at = ? WHERE id = ?`),
+  deleteMessage: db.prepare(`UPDATE messages SET deleted = 1 WHERE id = ?`),
   messages: db.prepare(`
     SELECT * FROM (SELECT * FROM messages WHERE ticket_id = ? ORDER BY created_at DESC LIMIT 2000)
     ORDER BY created_at ASC`),
@@ -107,12 +171,12 @@ const q = {
   // types
   listTypes: db.prepare(`SELECT * FROM ticket_types ORDER BY position, id`),
   insertType: db.prepare(`
-    INSERT INTO ticket_types (name, emoji, description, role_ids, category_id, style, enabled, position)
-    VALUES (@name, @emoji, @description, @role_ids, @category_id, @style, @enabled,
+    INSERT INTO ticket_types (name, emoji, description, role_ids, category_id, style, enabled, questions, position)
+    VALUES (@name, @emoji, @description, @role_ids, @category_id, @style, @enabled, @questions,
             (SELECT COALESCE(MAX(position), 0) + 1 FROM ticket_types))`),
   updateType: db.prepare(`
     UPDATE ticket_types SET name = @name, emoji = @emoji, description = @description, role_ids = @role_ids,
-      category_id = @category_id, style = @style, enabled = @enabled WHERE id = @id`),
+      category_id = @category_id, style = @style, enabled = @enabled, questions = @questions WHERE id = @id`),
   setTypePosition: db.prepare(`UPDATE ticket_types SET position = ? WHERE id = ?`),
   deleteType: db.prepare(`DELETE FROM ticket_types WHERE id = ?`),
 
@@ -120,20 +184,44 @@ const q = {
   listPanels: db.prepare(`SELECT * FROM panels`),
   insertPanel: db.prepare(`INSERT INTO panels (message_id, channel_id, title, description) VALUES (@message_id, @channel_id, @title, @description)`),
   deletePanel: db.prepare(`DELETE FROM panels WHERE message_id = ?`),
+
+  // snippets
+  listSnippets: db.prepare(`SELECT * FROM snippets ORDER BY name COLLATE NOCASE`),
+  getSnippet: db.prepare(`SELECT * FROM snippets WHERE id = ?`),
+  snippetByName: db.prepare(`SELECT * FROM snippets WHERE name = ? COLLATE NOCASE`),
+  insertSnippet: db.prepare(`INSERT INTO snippets (name, content, updated_by, updated_at) VALUES (@name, @content, @updated_by, @updated_at)`),
+  updateSnippet: db.prepare(`UPDATE snippets SET name = @name, content = @content, updated_by = @updated_by, updated_at = @updated_at WHERE id = @id`),
+  deleteSnippet: db.prepare(`DELETE FROM snippets WHERE id = ?`),
+
+  // blacklist
+  listBlacklist: db.prepare(`SELECT * FROM blacklist ORDER BY created_at DESC`),
+  getBlacklist: db.prepare(`SELECT * FROM blacklist WHERE user_id = ?`),
+  addBlacklist: db.prepare(`
+    INSERT INTO blacklist (user_id, user_name, reason, added_by, created_at) VALUES (@user_id, @user_name, @reason, @added_by, @created_at)
+    ON CONFLICT(user_id) DO UPDATE SET reason = excluded.reason, added_by = excluded.added_by, user_name = excluded.user_name`),
+  removeBlacklist: db.prepare(`DELETE FROM blacklist WHERE user_id = ?`),
 };
 
 // Insert a message and bump the ticket's counters in one transaction.
 const addMessage = db.transaction((row) => {
-  const info = q.insertMessage.run(row);
-  if (info.changes) q.bumpTicket.run(row.created_at, row.ticket_id);
+  const info = q.insertMessage.run({ is_note: 0, ...row });
+  if (info.changes) {
+    if (row.author_id && !row.is_note) q.bumpTicket.run(row.created_at, row.ticket_id);
+    else q.bumpCount.run(row.ticket_id);
+  }
   return info.changes > 0;
 });
 
 // Types are read constantly (access checks) and change rarely: keep them in memory.
 let typesCache = null;
+function parseQuestions(s) {
+  try { const v = JSON.parse(s || 'null'); return Array.isArray(v) ? v : null; } catch { return null; }
+}
 function getTypes() {
   if (!typesCache) {
-    typesCache = q.listTypes.all().map((t) => ({ ...t, role_ids: JSON.parse(t.role_ids || '[]'), enabled: !!t.enabled }));
+    typesCache = q.listTypes.all().map((t) => ({
+      ...t, role_ids: JSON.parse(t.role_ids || '[]'), enabled: !!t.enabled, questions: parseQuestions(t.questions),
+    }));
   }
   return typesCache;
 }
@@ -148,4 +236,4 @@ function prep(sql) {
   return s;
 }
 
-module.exports = { db, q, addMessage, prep, getTypes, getType, invalidateTypes };
+module.exports = { db, q, addMessage, prep, getTypes, getType, invalidateTypes, PRIORITIES };

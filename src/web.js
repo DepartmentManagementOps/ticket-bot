@@ -6,10 +6,15 @@ const cookieSession = require('cookie-session');
 const cfg = require('./config');
 const bus = require('./bus');
 const access = require('./access');
-const { db, q, prep, getTypes, getType, invalidateTypes } = require('./db');
+const { db, q, prep, getTypes, getType, invalidateTypes, PRIORITIES } = require('./db');
+const { renderTranscript } = require('./transcript');
 
 const STYLES = ['Primary', 'Secondary', 'Success', 'Danger'];
 const SNOWFLAKE = /^\d{17,20}$/;
+const PRIORITY_RANK = `CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END`;
+
+const parseAtt = (m) => ({ ...m, attachments: typeof m.attachments === 'string' ? JSON.parse(m.attachments || '[]') : m.attachments || [] });
+const parseTicket = (t) => (t ? { ...t, answers: t.answers ? JSON.parse(t.answers) : null } : t);
 
 module.exports = function startWeb(bot) {
   const app = express();
@@ -24,9 +29,15 @@ module.exports = function startWeb(bot) {
     httpOnly: true, sameSite: 'lax', secure: cfg.baseUrl.startsWith('https'),
   }));
   app.use((req, res, next) => {
-    res.set({ 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin' });
+    res.set({
+      'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin',
+      'Content-Security-Policy': "default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    });
     next();
   });
+
+  app.get('/healthz', (req, res) => res.json({ ok: true, discord: bot.isReady() }));
+  app.get('/api/config', (req, res) => res.json({ brandName: cfg.brandName }));
 
   // ---------- Discord OAuth2 login ----------
   const redirectUri = `${cfg.baseUrl}/auth/callback`;
@@ -44,22 +55,27 @@ module.exports = function startWeb(bot) {
       return res.status(400).send('Login expired. <a href="/auth/login">Try again</a>');
     }
     req.session.state = null;
-    const tokenRes = await fetch('https://discord.com/api/oauth2/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ client_id: cfg.clientId, client_secret: cfg.clientSecret, grant_type: 'authorization_code', code, redirect_uri: redirectUri }),
-    });
-    if (!tokenRes.ok) return res.status(400).send('Discord login failed. <a href="/auth/login">Try again</a>');
-    const { access_token } = await tokenRes.json();
-    const u = await (await fetch('https://discord.com/api/users/@me', { headers: { Authorization: `Bearer ${access_token}` } })).json();
-    req.session.user = {
-      id: u.id,
-      name: u.global_name || u.username,
-      avatar: u.avatar
-        ? `https://cdn.discordapp.com/avatars/${u.id}/${u.avatar}.png?size=64`
-        : `https://cdn.discordapp.com/embed/avatars/${Number((BigInt(u.id) >> 22n) % 6n)}.png`,
-    };
-    res.redirect('/');
+    try {
+      const tokenRes = await fetch('https://discord.com/api/oauth2/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ client_id: cfg.clientId, client_secret: cfg.clientSecret, grant_type: 'authorization_code', code, redirect_uri: redirectUri }),
+      });
+      if (!tokenRes.ok) return res.status(400).send('Discord login failed. <a href="/auth/login">Try again</a>');
+      const { access_token } = await tokenRes.json();
+      const u = await (await fetch('https://discord.com/api/users/@me', { headers: { Authorization: `Bearer ${access_token}` } })).json();
+      req.session.user = {
+        id: u.id,
+        name: u.global_name || u.username,
+        avatar: u.avatar
+          ? `https://cdn.discordapp.com/avatars/${u.id}/${u.avatar}.png?size=64`
+          : `https://cdn.discordapp.com/embed/avatars/${Number((BigInt(u.id) >> 22n) % 6n)}.png`,
+      };
+      res.redirect('/');
+    } catch (err) {
+      console.error('OAuth error:', err.message);
+      res.status(502).send('Could not reach Discord. <a href="/auth/login">Try again</a>');
+    }
   });
 
   // ---------- Middleware ----------
@@ -72,8 +88,22 @@ module.exports = function startWeb(bot) {
     next();
   }
   const admin = (req, res, next) => (req.access.admin ? next() : res.status(403).json({ error: 'Requires Manage Server permission' }));
+  const staff = (req, res, next) => (req.isStaff ? next() : res.status(403).json({ error: 'Staff only' }));
   // CSRF guard: browsers can't send this header cross-site without CORS preflight.
   const csrf = (req, res, next) => (req.get('x-requested-with') === 'fetch' ? next() : res.status(403).json({ error: 'Bad request' }));
+
+  // Per-user write limit: 40 actions a minute is plenty for a human, and stops a stuck script.
+  const buckets = new Map();
+  function limit(req, res, next) {
+    const now = Date.now();
+    const b = buckets.get(req.user.id) || { n: 0, reset: now + 60_000 };
+    if (now > b.reset) { b.n = 0; b.reset = now + 60_000; }
+    b.n += 1;
+    buckets.set(req.user.id, b);
+    if (b.n > 40) return res.status(429).json({ error: 'Slow down a little and try again in a moment' });
+    next();
+  }
+  setInterval(() => { const now = Date.now(); for (const [k, b] of buckets) if (now > b.reset) buckets.delete(k); }, 5 * 60_000).unref();
 
   function loadTicket(req, res, next) {
     const t = q.getTicket.get(Number(req.params.id));
@@ -86,13 +116,15 @@ module.exports = function startWeb(bot) {
     next();
   }
   const handler = (req, res, next) => (req.canHandle ? next() : res.status(403).json({ error: 'You do not handle this ticket type' }));
+  const openOnly = (req, res, next) => (req.ticket.status === 'open' ? next() : res.status(400).json({ error: 'Ticket is closed' }));
+  const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
   // SQL fragment limiting tickets to what this user may see.
-  function scope(req, p) {
+  function scope(req, p, col = '') {
     const ids = access.typeIds(req.access);
     if (ids === null) return '1=1';
     p.uid = req.user.id;
-    return ids.length ? `(user_id = @uid OR type_id IN (${ids.map(Number).join(',')}))` : 'user_id = @uid';
+    return ids.length ? `(${col}user_id = @uid OR ${col}type_id IN (${ids.map(Number).join(',')}))` : `${col}user_id = @uid`;
   }
 
   // ---------- Account & tickets ----------
@@ -104,6 +136,7 @@ module.exports = function startWeb(bot) {
     isAdmin: req.access.admin,
     allTypes: req.access.all,
     typeIds: access.typeIds(req.access),
+    brandName: cfg.brandName,
   }));
 
   // Public-ish type list (names/emojis) for filters and badges.
@@ -111,70 +144,247 @@ module.exports = function startWeb(bot) {
     res.json({ types: getTypes().map((t) => ({ id: t.id, name: t.name, emoji: t.emoji, enabled: t.enabled })) });
   });
 
-  app.get('/api/stats', auth, (req, res) => {
-    if (!req.isStaff) return res.status(403).json({ error: 'Staff only' });
-    const p = { guild: cfg.guildId, since: Date.now() - 864e5 };
+  app.get('/api/stats', auth, staff, (req, res) => {
+    const p = { guild: cfg.guildId, since: Date.now() - 864e5, week: Date.now() - 7 * 864e5 };
     const where = scope(req, p);
     res.json(prep(`
       SELECT
-        COALESCE(SUM(status = 'open'), 0)                          AS open,
-        COALESCE(SUM(status = 'open' AND claimed_by IS NULL), 0)   AS unclaimed,
-        COALESCE(SUM(status = 'closed' AND closed_at > @since), 0) AS closed24h,
-        COUNT(*)                                                   AS total
+        COALESCE(SUM(status = 'open'), 0)                                        AS open,
+        COALESCE(SUM(status = 'open' AND claimed_by IS NULL), 0)                 AS unclaimed,
+        COALESCE(SUM(status = 'open' AND priority IN ('high', 'urgent')), 0)     AS urgent,
+        COALESCE(SUM(status = 'closed' AND closed_at > @since), 0)               AS closed24h,
+        AVG(CASE WHEN created_at > @week AND first_response_at IS NOT NULL THEN first_response_at - created_at END) AS frt7d,
+        COUNT(*)                                                                 AS total
       FROM tickets WHERE guild_id = @guild AND ${where}`).get(p));
   });
 
   app.get('/api/tickets', auth, (req, res) => {
     const status = String(req.query.status || 'open');
-    const search = String(req.query.q || '').trim();
-    const limit = Math.min(Number(req.query.limit) || 50, 100);
-    const p = { guild: cfg.guildId, limit };
+    const search = String(req.query.q || '').trim().slice(0, 100);
+    const limitN = Math.min(Number(req.query.limit) || 50, 100);
+    const offset = Math.max(Number(req.query.offset) || 0, 0);
+    const p = { guild: cfg.guildId, limit: limitN, offset };
     const where = ['guild_id = @guild', scope(req, p)];
     if (status === 'open' || status === 'closed') { where.push('status = @status'); p.status = status; }
     if (status === 'unclaimed') where.push(`status = 'open' AND claimed_by IS NULL`);
     if (status === 'mine') { where.push(`status = 'open' AND claimed_by = @me`); p.me = req.user.id; }
     if (req.query.type) { where.push('type_id = @type'); p.type = Number(req.query.type); }
+    if (PRIORITIES.includes(req.query.priority)) { where.push('priority = @prio'); p.prio = req.query.priority; }
     if (search) {
-      where.push(`(subject LIKE @s ESCAPE '\\' OR user_name LIKE @s ESCAPE '\\' OR id = @num OR user_id = @raw)`);
+      const inMessages = search.length >= 3
+        ? ` OR EXISTS (SELECT 1 FROM messages m WHERE m.ticket_id = tickets.id AND m.is_note = 0 AND m.content LIKE @s ESCAPE '\\')`
+        : '';
+      where.push(`(subject LIKE @s ESCAPE '\\' OR user_name LIKE @s ESCAPE '\\' OR claimed_by_name LIKE @s ESCAPE '\\' OR id = @num OR user_id = @raw${inMessages})`);
       p.s = `%${search.replace(/[\\%_]/g, '\\$&')}%`;
       p.raw = search;
       p.num = Number(search.replace(/^#/, '')) || -1;
     }
-    if (req.query.before) { where.push('id < @before'); p.before = Number(req.query.before); }
-    const rows = prep(`SELECT * FROM tickets WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT @limit`).all(p);
-    res.json({ tickets: rows, hasMore: rows.length === limit });
+    const order = {
+      newest: 'id DESC',
+      oldest: 'id ASC',
+      activity: 'last_activity DESC, id DESC',
+      priority: `${PRIORITY_RANK}, id DESC`,
+    }[req.query.sort] || 'id DESC';
+    const rows = prep(`SELECT * FROM tickets WHERE ${where.join(' AND ')} ORDER BY ${order} LIMIT @limit OFFSET @offset`).all(p);
+    res.json({ tickets: rows.map(parseTicket), hasMore: rows.length === limitN });
   });
 
   app.get('/api/tickets/:id', auth, loadTicket, (req, res) => {
-    const messages = q.messages.all(req.ticket.id).map((m) => ({ ...m, attachments: JSON.parse(m.attachments || '[]') }));
-    res.json({ ticket: req.ticket, messages, canHandle: req.canHandle });
+    const messages = q.messages.all(req.ticket.id).filter((m) => req.canHandle || !m.is_note).map(parseAtt);
+    const out = { ticket: parseTicket(req.ticket), messages, canHandle: req.canHandle };
+    if (req.canHandle) {
+      out.history = q.userHistory.get(cfg.guildId, req.ticket.user_id);
+      out.blacklisted = !!q.getBlacklist.get(req.ticket.user_id);
+      out.recent = prep(`SELECT id, subject, status, type_name, created_at, rating FROM tickets
+        WHERE guild_id = ? AND user_id = ? AND id != ? ORDER BY id DESC LIMIT 5`).all(cfg.guildId, req.ticket.user_id, req.ticket.id);
+    }
+    res.json(out);
   });
 
-  app.post('/api/tickets/:id/messages', csrf, auth, loadTicket, handler, async (req, res) => {
+  app.get('/api/tickets/:id/transcript.html', auth, loadTicket, (req, res) => {
+    const html = renderTranscript(req.ticket, q.messages.all(req.ticket.id), { includeNotes: req.canHandle });
+    res.set({ 'Content-Type': 'text/html; charset=utf-8', 'Content-Disposition': `attachment; filename="ticket-${String(req.ticket.id).padStart(4, '0')}.html"` });
+    res.send(html);
+  });
+
+  app.post('/api/tickets/:id/messages', csrf, auth, limit, loadTicket, handler, openOnly, wrap(async (req, res) => {
     const content = String(req.body?.content || '').trim();
     if (!content || content.length > 2000) return res.status(400).json({ error: 'Message must be 1–2000 characters' });
-    if (req.ticket.status !== 'open') return res.status(400).json({ error: 'Ticket is closed' });
+    if (req.body?.note) return res.json({ message: parseAtt(bot.addNote(req.ticket.id, req.user, content)) });
     try {
       const msg = await bot.sendFromWeb(req.ticket.id, req.user, content);
-      res.json({ message: { ...msg, attachments: [] } });
+      res.json({ message: parseAtt(msg) });
     } catch (err) {
       res.status(502).json({ error: `Discord error: ${err.message}` });
     }
-  });
+  }));
 
-  app.post('/api/tickets/:id/claim', csrf, auth, loadTicket, handler, async (req, res) => {
-    const ok = await bot.claimTicket(req.ticket.id, req.user);
-    res.status(ok ? 200 : 400).json(ok ? { ok } : { error: 'Could not claim' });
-  });
+  app.post('/api/tickets/:id/claim', csrf, auth, limit, loadTicket, handler, openOnly, wrap(async (req, res) => {
+    const ok = await bot.claimTicket(req.ticket.id, req.user, { force: !!req.body?.force });
+    res.status(ok ? 200 : 409).json(ok ? { ok } : { error: 'Someone already claimed this ticket' });
+  }));
 
-  app.post('/api/tickets/:id/close', csrf, auth, loadTicket, handler, async (req, res) => {
+  app.post('/api/tickets/:id/unclaim', csrf, auth, limit, loadTicket, handler, openOnly, wrap(async (req, res) => {
+    const ok = await bot.unclaimTicket(req.ticket.id, req.user);
+    res.status(ok ? 200 : 400).json(ok ? { ok } : { error: 'Not claimed' });
+  }));
+
+  app.post('/api/tickets/:id/priority', csrf, auth, limit, loadTicket, handler, openOnly, wrap(async (req, res) => {
+    if (!PRIORITIES.includes(req.body?.priority)) return res.status(400).json({ error: 'Unknown priority' });
+    await bot.setPriority(req.ticket.id, req.user, req.body.priority);
+    res.json({ ok: true });
+  }));
+
+  app.post('/api/tickets/:id/rename', csrf, auth, limit, loadTicket, handler, wrap(async (req, res) => {
+    const subject = String(req.body?.subject || '').trim();
+    if (!subject || subject.length > 100) return res.status(400).json({ error: 'Subject must be 1–100 characters' });
+    await bot.renameTicket(req.ticket.id, req.user, subject);
+    res.json({ ok: true });
+  }));
+
+  app.post('/api/tickets/:id/transfer', csrf, auth, limit, loadTicket, handler, openOnly, wrap(async (req, res) => {
+    const type = getType(req.body?.type_id);
+    if (!type) return res.status(400).json({ error: 'Unknown ticket type' });
+    const ok = await bot.transferTicket(req.ticket.id, req.user, type.id);
+    res.status(ok ? 200 : 400).json(ok ? { ok } : { error: 'Could not transfer' });
+  }));
+
+  app.post('/api/tickets/:id/close', csrf, auth, limit, loadTicket, handler, wrap(async (req, res) => {
     const reason = String(req.body?.reason || '').slice(0, 500) || null;
     const ok = await bot.closeTicket(req.ticket.id, req.user, reason);
     res.status(ok ? 200 : 400).json(ok ? { ok } : { error: 'Already closed' });
+  }));
+
+  // ---------- Analytics ----------
+  app.get('/api/analytics', auth, staff, (req, res) => {
+    const days = [7, 14, 30, 90].includes(Number(req.query.days)) ? Number(req.query.days) : 14;
+    const tzMs = Math.max(-840, Math.min(840, Number(req.query.tz) || 0)) * 60_000; // Date#getTimezoneOffset()
+    const DAY = 864e5;
+    const todayIdx = Math.floor((Date.now() - tzMs) / DAY);
+    const since = (todayIdx - days + 1) * DAY + tzMs;
+    const p = { guild: cfg.guildId, since, tz: tzMs, type: req.query.type ? Number(req.query.type) : null };
+    const where = `guild_id = @guild AND ${scope(req, p)} AND (@type IS NULL OR type_id = @type)`;
+    const whereT = `t.guild_id = @guild AND ${scope(req, p, 't.')} AND (@type IS NULL OR t.type_id = @type)`;
+
+    const series = new Map();
+    for (let d = todayIdx - days + 1; d <= todayIdx; d++) series.set(d, { day: d * DAY + tzMs, opened: 0, closed: 0 });
+    for (const r of prep(`SELECT CAST((created_at - @tz) / 86400000 AS INTEGER) AS d, COUNT(*) AS n FROM tickets
+        WHERE ${where} AND created_at >= @since GROUP BY d`).all(p)) if (series.has(r.d)) series.get(r.d).opened = r.n;
+    for (const r of prep(`SELECT CAST((closed_at - @tz) / 86400000 AS INTEGER) AS d, COUNT(*) AS n FROM tickets
+        WHERE ${where} AND closed_at >= @since GROUP BY d`).all(p)) if (series.has(r.d)) series.get(r.d).closed = r.n;
+
+    const totals = prep(`
+      SELECT
+        COALESCE(SUM(created_at >= @since), 0) AS opened,
+        COALESCE(SUM(closed_at >= @since), 0)  AS closed,
+        COALESCE(SUM(status = 'open'), 0)      AS open_now,
+        AVG(CASE WHEN created_at >= @since AND first_response_at IS NOT NULL THEN first_response_at - created_at END) AS avg_first_response,
+        AVG(CASE WHEN closed_at >= @since THEN closed_at - created_at END) AS avg_resolution,
+        COALESCE(SUM(created_at >= @since AND first_response_at IS NULL AND status = 'closed'), 0) AS closed_unanswered,
+        AVG(CASE WHEN rated_at >= @since THEN rating END) AS avg_rating,
+        COALESCE(SUM(rated_at >= @since), 0) AS ratings
+      FROM tickets WHERE ${where}`).get(p);
+
+    const ratingDist = [0, 0, 0, 0, 0];
+    for (const r of prep(`SELECT rating, COUNT(*) AS n FROM tickets WHERE ${where} AND rated_at >= @since GROUP BY rating`).all(p)) {
+      if (r.rating >= 1 && r.rating <= 5) ratingDist[r.rating - 1] = r.n;
+    }
+
+    const byType = prep(`
+      SELECT type_id, MAX(type_name) AS type_name, COUNT(*) AS opened,
+        AVG(CASE WHEN first_response_at IS NOT NULL THEN first_response_at - created_at END) AS avg_first_response,
+        AVG(rating) AS avg_rating
+      FROM tickets WHERE ${where} AND created_at >= @since GROUP BY type_id ORDER BY opened DESC`).all(p);
+
+    // Staff: replies sent, tickets claimed and closed in the window.
+    const staffMap = new Map();
+    const row = (id, name, avatar) => {
+      if (!staffMap.has(id)) staffMap.set(id, { id, name, avatar, replies: 0, notes: 0, claimed: 0, closed: 0 });
+      const s = staffMap.get(id);
+      if (name && !s.name) s.name = name;
+      if (avatar && !s.avatar) s.avatar = avatar;
+      return s;
+    };
+    for (const r of prep(`
+      SELECT m.author_id AS id, MAX(m.author_name) AS name, MAX(m.author_avatar) AS avatar,
+        SUM(m.is_note = 0) AS replies, SUM(m.is_note = 1) AS notes
+      FROM messages m JOIN tickets t ON t.id = m.ticket_id
+      WHERE ${whereT} AND m.is_staff = 1 AND m.author_id IS NOT NULL AND m.author_id != t.user_id AND m.created_at >= @since
+      GROUP BY m.author_id`).all(p)) Object.assign(row(r.id, r.name, r.avatar), { replies: r.replies, notes: r.notes });
+    for (const r of prep(`SELECT claimed_by AS id, MAX(claimed_by_name) AS name, COUNT(*) AS n FROM tickets
+        WHERE ${where} AND claimed_by IS NOT NULL AND claimed_at >= @since GROUP BY claimed_by`).all(p)) row(r.id, r.name).claimed = r.n;
+    for (const r of prep(`SELECT closed_by_id AS id, MAX(closed_by) AS name, COUNT(*) AS n FROM tickets
+        WHERE ${where} AND closed_by_id IS NOT NULL AND closed_at >= @since AND closed_by_id != user_id GROUP BY closed_by_id`).all(p)) row(r.id, r.name).closed = r.n;
+    const staffRows = [...staffMap.values()].sort((a, b) => b.closed - a.closed || b.replies - a.replies).slice(0, 25);
+
+    // When tickets come in: by local hour of day.
+    const hours = new Array(24).fill(0);
+    for (const r of prep(`SELECT CAST(((created_at - @tz) % 86400000) / 3600000 AS INTEGER) AS h, COUNT(*) AS n FROM tickets
+        WHERE ${where} AND created_at >= @since GROUP BY h`).all(p)) if (r.h >= 0 && r.h < 24) hours[r.h] = r.n;
+
+    res.json({ days, series: [...series.values()], totals, ratingDist, byType, staff: staffRows, hours });
   });
+
+  // ---------- Saved replies ----------
+  app.get('/api/snippets', auth, staff, (req, res) => res.json({ snippets: q.listSnippets.all() }));
+
+  function validateSnippet(body) {
+    const name = String(body?.name || '').trim();
+    const content = String(body?.content || '').trim();
+    if (!name || name.length > 60) return { error: 'Name must be 1–60 characters' };
+    if (!content || content.length > 2000) return { error: 'Text must be 1–2000 characters' };
+    return { row: { name, content } };
+  }
+  app.post('/api/snippets', csrf, auth, admin, (req, res) => {
+    const { row, error } = validateSnippet(req.body);
+    if (error) return res.status(400).json({ error });
+    if (q.snippetByName.get(row.name)) return res.status(409).json({ error: 'A saved reply with that name already exists' });
+    const id = Number(q.insertSnippet.run({ ...row, updated_by: req.user.name, updated_at: Date.now() }).lastInsertRowid);
+    res.json({ snippet: q.getSnippet.get(id) });
+  });
+  app.put('/api/snippets/:id', csrf, auth, admin, (req, res) => {
+    const id = Number(req.params.id);
+    if (!q.getSnippet.get(id)) return res.status(404).json({ error: 'Not found' });
+    const { row, error } = validateSnippet(req.body);
+    if (error) return res.status(400).json({ error });
+    const clash = q.snippetByName.get(row.name);
+    if (clash && clash.id !== id) return res.status(409).json({ error: 'A saved reply with that name already exists' });
+    q.updateSnippet.run({ ...row, id, updated_by: req.user.name, updated_at: Date.now() });
+    res.json({ snippet: q.getSnippet.get(id) });
+  });
+  app.delete('/api/snippets/:id', csrf, auth, admin, (req, res) => { q.deleteSnippet.run(Number(req.params.id)); res.json({ ok: true }); });
+
+  // ---------- Blacklist ----------
+  app.get('/api/admin/blacklist', auth, admin, (req, res) => res.json({ entries: q.listBlacklist.all() }));
+  app.post('/api/admin/blacklist', csrf, auth, admin, wrap(async (req, res) => {
+    const userId = String(req.body?.user_id || '').trim();
+    if (!SNOWFLAKE.test(userId)) return res.status(400).json({ error: 'Enter a Discord user ID' });
+    const u = await bot.lookupUser(userId);
+    q.addBlacklist.run({ user_id: userId, user_name: u?.name || req.body?.user_name || null, reason: String(req.body?.reason || '').slice(0, 200) || null, added_by: req.user.name, created_at: Date.now() });
+    res.json({ ok: true });
+  }));
+  app.delete('/api/admin/blacklist/:userId', csrf, auth, admin, (req, res) => { q.removeBlacklist.run(String(req.params.userId)); res.json({ ok: true }); });
 
   // ---------- Admin: ticket types & panels ----------
   const refreshPanels = () => bot.refreshPanels().catch((err) => console.error('Panel refresh failed:', err.message));
+
+  function validateQuestions(list) {
+    if (list == null) return { value: null };
+    if (!Array.isArray(list) || list.length > 4) return { error: 'Up to 4 form questions' };
+    const out = [];
+    for (const raw of list) {
+      const label = String(raw?.label || '').trim();
+      if (!label) continue;
+      if (label.length > 45) return { error: 'Question labels must be 45 characters or fewer' };
+      out.push({
+        label,
+        style: raw.style === 'short' ? 'short' : 'paragraph',
+        required: raw.required !== false,
+        placeholder: String(raw.placeholder || '').trim().slice(0, 100),
+      });
+    }
+    return { value: out.length ? JSON.stringify(out) : null };
+  }
 
   function validateType(body) {
     const name = String(body.name || '').trim();
@@ -186,6 +396,8 @@ module.exports = function startWeb(bot) {
     if (roleIds.some((r) => !SNOWFLAKE.test(r)) || roleIds.length > 25) return { error: 'Invalid roles' };
     const categoryId = body.category_id ? String(body.category_id) : null;
     if (categoryId && !SNOWFLAKE.test(categoryId)) return { error: 'Invalid category' };
+    const qs = validateQuestions(body.questions);
+    if (qs.error) return { error: qs.error };
     return {
       row: {
         name,
@@ -195,6 +407,7 @@ module.exports = function startWeb(bot) {
         category_id: categoryId,
         style: STYLES.includes(body.style) ? body.style : 'Primary',
         enabled: body.enabled === false ? 0 : 1,
+        questions: qs.value,
       },
     };
   }
@@ -249,7 +462,7 @@ module.exports = function startWeb(bot) {
 
   app.get('/api/admin/panels', auth, admin, (req, res) => res.json({ panels: bot.listPanels() }));
 
-  app.post('/api/admin/panels', csrf, auth, admin, async (req, res) => {
+  app.post('/api/admin/panels', csrf, auth, admin, wrap(async (req, res) => {
     const channelId = String(req.body?.channel_id || '');
     if (!SNOWFLAKE.test(channelId)) return res.status(400).json({ error: 'Pick a channel' });
     try {
@@ -258,12 +471,12 @@ module.exports = function startWeb(bot) {
     } catch (err) {
       res.status(502).json({ error: `Discord error: ${err.message}` });
     }
-  });
+  }));
 
-  app.delete('/api/admin/panels/:messageId', csrf, auth, admin, async (req, res) => {
+  app.delete('/api/admin/panels/:messageId', csrf, auth, admin, wrap(async (req, res) => {
     await bot.deletePanel(String(req.params.messageId));
     res.json({ ok: true });
-  });
+  }));
 
   // ---------- Live updates (Server-Sent Events) ----------
   const clients = new Set();
@@ -273,26 +486,37 @@ module.exports = function startWeb(bot) {
     res.write('retry: 3000\n\n');
     const c = { res, userId: req.user.id, access: req.access };
     clients.add(c);
-    req.on('close', () => clients.delete(c));
+    // Access can change (roles granted/removed): refresh it every minute for long-lived streams.
+    const refresh = setInterval(async () => { c.access = await bot.getAccess(c.userId); }, 60_000);
+    req.on('close', () => { clearInterval(refresh); clients.delete(c); });
   });
   setInterval(() => { for (const c of clients) c.res.write(': ping\n\n'); }, 25_000).unref();
 
   bus.on('event', (ev) => {
     const payload = { ...ev };
-    if (payload.message && typeof payload.message.attachments === 'string') {
-      payload.message = { ...payload.message, attachments: JSON.parse(payload.message.attachments || '[]') };
-    }
+    delete payload.ownerId;
+    if (payload.message) payload.message = parseAtt(payload.message);
+    if (payload.ticket) payload.ticket = parseTicket(payload.ticket);
     const data = `data: ${JSON.stringify(payload)}\n\n`;
+    const note = ev.staffOnly || payload.message?.is_note;
     for (const c of clients) {
-      if (c.userId === ev.ownerId || access.canHandle(c.access, { type_id: ev.typeId })) c.res.write(data);
+      const handles = access.canHandle(c.access, { type_id: ev.typeId })
+        || (ev.prevTypeId != null && access.canHandle(c.access, { type_id: ev.prevTypeId }));
+      if (handles || (!note && c.userId === ev.ownerId)) c.res.write(data);
     }
   });
 
   // ---------- Static dashboard ----------
-  app.use(express.static(path.join(__dirname, '..', 'public'), {
+  const pub = path.join(__dirname, '..', 'public');
+  app.use(express.static(pub, {
     maxAge: '1h',
-    setHeaders: (res, file) => { if (file.endsWith('.html')) res.set('Cache-Control', 'no-cache'); },
+    setHeaders: (res, file) => {
+      if (file.endsWith('.html')) res.set('Cache-Control', 'no-cache');
+      if (/\.(woff2|png)$/.test(file)) res.set('Cache-Control', 'public, max-age=2592000, immutable');
+    },
   }));
+
+  app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
   app.use((err, req, res, _next) => {
     console.error(err);
