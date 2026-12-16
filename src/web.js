@@ -6,10 +6,19 @@ const cookieSession = require('cookie-session');
 const cfg = require('./config');
 const bus = require('./bus');
 const access = require('./access');
-const { db, q, prep, getTypes, getType, invalidateTypes, PRIORITIES } = require('./db');
+const settings = require('./settings');
+const types = require('./types');
+const panels = require('./panels');
+const { db, q, prep, getTypes, getType, PRIORITIES } = require('./db');
 const { renderTranscript } = require('./transcript');
+const audit = require('./audit');
+const backup = require('./backup');
+const roster = require('./roster');
+const hq = require('./hq');
+const fs = require('fs');
+const { version } = require('../package.json');
+const STARTED = Date.now();
 
-const STYLES = ['Primary', 'Secondary', 'Success', 'Danger'];
 const SNOWFLAKE = /^\d{17,20}$/;
 const PRIORITY_RANK = `CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END`;
 
@@ -23,21 +32,31 @@ module.exports = function startWeb(bot) {
 
   // Gzip everything except the live event stream (compression would buffer it).
   app.use(compression({ filter: (req, res) => req.path !== '/api/events' && compression.filter(req, res) }));
-  app.use(express.json({ limit: '32kb' }));
+  // The raw body is kept for HQ's signed calls (src/hq.js).
+  app.use(express.json({ limit: '32kb', verify: (req, res, buf) => { req.rawBody = buf; } }));
   app.use(cookieSession({
     name: 'tk', keys: [cfg.sessionSecret], maxAge: 7 * 24 * 3600 * 1000,
-    httpOnly: true, sameSite: 'lax', secure: cfg.baseUrl.startsWith('https'),
+    httpOnly: true, sameSite: 'lax',
   }));
+  // Secure cookies only over HTTPS: lets you also open the dashboard at http://localhost while BASE_URL is https
+  // (cookie-session refuses to set a secure cookie on a plain-http request, which broke logins).
+  app.use((req, res, next) => { if (req.sessionOptions) req.sessionOptions.secure = req.secure; next(); });
   app.use((req, res, next) => {
     res.set({
       'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin',
+      ...(req.secure ? { 'Strict-Transport-Security': 'max-age=15552000' } : {}),
       'Content-Security-Policy': "default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
     });
     next();
   });
 
-  app.get('/healthz', (req, res) => res.json({ ok: true, discord: bot.isReady() }));
-  app.get('/api/config', (req, res) => res.json({ brandName: cfg.brandName }));
+  // For uptime monitors and systemd/Docker health checks: 503 if the database is unusable.
+  app.get('/healthz', (req, res) => {
+    let dbOk = true;
+    try { db.prepare('SELECT 1').get(); } catch { dbOk = false; }
+    res.status(dbOk ? 200 : 503).json({ ok: dbOk, version, uptime: Math.round((Date.now() - STARTED) / 1000), db: dbOk, discord: bot.isReady(), discordError: bot.status?.error || null });
+  });
+  app.get('/api/config', (req, res) => res.json({ brandName: bot.brandName(), discord: bot.isReady(), discordError: bot.status?.error || null, hqDesk: hq.retired() ? hq.deskUrl() : null }));
 
   // ---------- Discord OAuth2 login ----------
   const redirectUri = `${cfg.baseUrl}/auth/callback`;
@@ -71,6 +90,8 @@ module.exports = function startWeb(bot) {
           ? `https://cdn.discordapp.com/avatars/${u.id}/${u.avatar}.png?size=64`
           : `https://cdn.discordapp.com/embed/avatars/${Number((BigInt(u.id) >> 22n) % 6n)}.png`,
       };
+      // Staff handle tickets on HQ while it is the desk; admins and openers stay here (src/hq.js).
+      if (hq.retired() && hq.sendToHq(await bot.getAccess(u.id))) return res.redirect(hq.deskUrl());
       res.redirect('/');
     } catch (err) {
       console.error('OAuth error:', err.message);
@@ -80,17 +101,34 @@ module.exports = function startWeb(bot) {
 
   // ---------- Middleware ----------
   async function auth(req, res, next) {
+    // HQ's desk, for the staff member signed in there (src/hq.js).
+    const fromHq = hq.verify(req);
+    if (fromHq === false) return res.status(403).json({ error: 'Bad HQ signature' });
+    if (fromHq) {
+      if (!fromHq.id && req.method !== 'GET') return res.status(403).json({ error: 'Link your HQ account to your Discord account to handle tickets' });
+      req.user = { id: fromHq.id, name: fromHq.name, avatar: fromHq.avatar };
+      req.hq = fromHq;
+      req.access = await hq.accessFor(fromHq, bot);
+      req.isStaff = access.isStaff(req.access);
+      return next();
+    }
     const user = req.session?.user;
     if (!user) return res.status(401).json({ error: 'Not logged in' });
     req.user = user;
     req.access = await bot.getAccess(user.id);
     req.isStaff = access.isStaff(req.access);
+    // While HQ is the desk, staff use it; Discord admins (the fallback) and openers (their own tickets) stay here.
+    if (hq.sendToHq(req.access)) return res.status(403).json({ error: 'Tickets are handled on HQ', hq: hq.deskUrl() });
     next();
   }
   const admin = (req, res, next) => (req.access.admin ? next() : res.status(403).json({ error: 'Requires Manage Server permission' }));
   const staff = (req, res, next) => (req.isStaff ? next() : res.status(403).json({ error: 'Staff only' }));
   // CSRF guard: browsers can't send this header cross-site without CORS preflight.
   const csrf = (req, res, next) => (req.get('x-requested-with') === 'fetch' ? next() : res.status(403).json({ error: 'Bad request' }));
+
+  const log = (req, action, target, detail) => {
+    try { audit.record(req.user, action, target, detail && Object.keys(detail).length ? detail : null); } catch (err) { console.error('Audit write failed:', err.message); }
+  };
 
   // Per-user write limit: 40 actions a minute is plenty for a human, and stops a stuck script.
   const buckets = new Map();
@@ -136,7 +174,7 @@ module.exports = function startWeb(bot) {
     isAdmin: req.access.admin,
     allTypes: req.access.all,
     typeIds: access.typeIds(req.access),
-    brandName: cfg.brandName,
+    brandName: bot.brandName(),
   }));
 
   // Public-ish type list (names/emojis) for filters and badges.
@@ -156,6 +194,63 @@ module.exports = function startWeb(bot) {
         AVG(CASE WHEN created_at > @week AND first_response_at IS NOT NULL THEN first_response_at - created_at END) AS frt7d,
         COUNT(*)                                                                 AS total
       FROM tickets WHERE guild_id = @guild AND ${where}`).get(p));
+  });
+
+  // Staff home: what needs attention right now, my queue, workload, recent activity and a 14-day trend.
+  app.get('/api/overview', auth, staff, (req, res) => {
+    const now = Date.now();
+    const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0);
+    const p = { guild: cfg.guildId, me: req.user.id, today: dayStart.getTime(), week: now - 7 * 864e5, from: now - 14 * 864e5 };
+    const where = `guild_id = @guild AND ${scope(req, p)}`;
+    const k = prep(`
+      SELECT
+        COALESCE(SUM(status = 'open'), 0) AS open,
+        COALESCE(SUM(status = 'open' AND claimed_by IS NULL), 0) AS unclaimed,
+        COALESCE(SUM(status = 'open' AND first_response_at IS NULL), 0) AS unanswered,
+        COALESCE(SUM(status = 'open' AND claimed_by = @me), 0) AS mine,
+        COALESCE(SUM(created_at >= @today), 0) AS openedToday,
+        COALESCE(SUM(status = 'closed' AND closed_at >= @today), 0) AS closedToday,
+        AVG(CASE WHEN created_at > @week AND first_response_at IS NOT NULL THEN first_response_at - created_at END) AS frt7d,
+        AVG(CASE WHEN rated_at > @week THEN rating END) AS rating7d,
+        MIN(CASE WHEN status = 'open' AND first_response_at IS NULL THEN created_at END) AS oldestWaiting
+      FROM tickets WHERE ${where}`).get(p);
+    const cols = 'id, subject, user_name, user_avatar, type_id, type_name, priority, claimed_by, claimed_by_name, created_at, last_activity, first_response_at, message_count, status';
+    // Needs attention: urgent/high first, then the longest-waiting tickets nobody has answered.
+    const attention = prep(`SELECT ${cols} FROM tickets WHERE ${where} AND status = 'open'
+      AND (priority IN ('urgent', 'high') OR first_response_at IS NULL)
+      ORDER BY ${PRIORITY_RANK}, COALESCE(first_response_at, 0) ASC, created_at ASC LIMIT 6`).all(p);
+    const mine = prep(`SELECT ${cols} FROM tickets WHERE ${where} AND status = 'open' AND claimed_by = @me
+      ORDER BY ${PRIORITY_RANK}, last_activity DESC LIMIT 6`).all(p);
+    const workload = prep(`SELECT claimed_by AS id, MAX(claimed_by_name) AS name, COUNT(*) AS n FROM tickets
+      WHERE ${where} AND status = 'open' AND claimed_by IS NOT NULL GROUP BY claimed_by ORDER BY n DESC LIMIT 8`).all(p);
+    const activity = prep(`
+      SELECT m.ticket_id, m.author_name, m.author_avatar, m.is_staff, m.content, m.created_at, t.subject
+      FROM messages m JOIN tickets t ON t.id = m.ticket_id
+      WHERE t.guild_id = @guild AND ${scope(req, p, 't.')} AND m.is_note = 0 AND m.deleted = 0 AND m.author_id IS NOT NULL
+      ORDER BY m.created_at DESC LIMIT 8`).all(p);
+    const perDay = new Map(prep(`SELECT CAST((created_at - @from) / 86400000 AS INTEGER) AS d, COUNT(*) AS n FROM tickets
+      WHERE ${where} AND created_at >= @from GROUP BY d`).all(p).map((r) => [r.d, r.n]));
+    const trend = Array.from({ length: 14 }, (_, i) => perDay.get(i) || 0);
+    res.json({ kpi: k, attention, mine, workload, activity: activity.map((a) => ({ ...a, content: String(a.content || '').slice(0, 160) })), trend, remindAfterMinutes: settings.get().remindAfterMinutes });
+  });
+
+  // Spreadsheet of tickets opened in the period (Analytics → Export CSV).
+  app.get('/api/analytics/export.csv', auth, staff, (req, res) => {
+    const days = Math.min(Math.max(Number(req.query.days) || 30, 1), 365);
+    const p = { guild: cfg.guildId, from: Date.now() - days * 864e5 };
+    const where = [`guild_id = @guild`, scope(req, p), 'created_at >= @from'];
+    if (req.query.type) { where.push('type_id = @type'); p.type = Number(req.query.type); }
+    const rows = prep(`SELECT * FROM tickets WHERE ${where.join(' AND ')} ORDER BY id`).all(p);
+    const iso = (ts) => (ts ? new Date(ts).toISOString() : '');
+    const mins = (a, b) => (a && b ? Math.round((b - a) / 60000) : '');
+    // Quote every cell; neutralise spreadsheet formulas in user-supplied text.
+    const cell = (v) => { let x = String(v ?? ''); if (/^[=+\-@\t\r]/.test(x)) x = `'${x}`; return `"${x.replace(/"/g, '""')}"`; };
+    const head = ['Ticket', 'Type', 'Subject', 'Opened by', 'Opened by ID', 'Status', 'Priority', 'Opened', 'First response (min)', 'Claimed by', 'Closed', 'Closed by', 'Time to close (min)', 'Close reason', 'Rating', 'Messages'];
+    const lines = rows.map((t) => [t.id, t.type_name, t.subject, t.user_name, t.user_id, t.status, t.priority, iso(t.created_at), mins(t.created_at, t.first_response_at),
+      t.claimed_by_name, iso(t.closed_at), t.closed_by, mins(t.created_at, t.closed_at), t.close_reason, t.rating, t.message_count].map(cell).join(','));
+    res.set('Content-Type', 'text/csv; charset=utf-8');
+    res.set('Content-Disposition', `attachment; filename="tickets-${new Date().toISOString().slice(0, 10)}-${days}d.csv"`);
+    res.send(`﻿${[head.map(cell).join(','), ...lines].join('\r\n')}\r\n`);
   });
 
   app.get('/api/tickets', auth, (req, res) => {
@@ -195,6 +290,8 @@ module.exports = function startWeb(bot) {
     if (req.canHandle) {
       out.history = q.userHistory.get(cfg.guildId, req.ticket.user_id);
       out.blacklisted = !!q.getBlacklist.get(req.ticket.user_id);
+      // The opener's roster entry (staff only): null when they are not on it; omitted when the roster link is off.
+      if (roster.configured()) out.roster = { member: roster.get(req.ticket.user_id) };
       out.recent = prep(`SELECT id, subject, status, type_name, created_at, rating FROM tickets
         WHERE guild_id = ? AND user_id = ? AND id != ? ORDER BY id DESC LIMIT 5`).all(cfg.guildId, req.ticket.user_id, req.ticket.id);
     }
@@ -202,7 +299,7 @@ module.exports = function startWeb(bot) {
   });
 
   app.get('/api/tickets/:id/transcript.html', auth, loadTicket, (req, res) => {
-    const html = renderTranscript(req.ticket, q.messages.all(req.ticket.id), { includeNotes: req.canHandle });
+    const html = renderTranscript(req.ticket, q.messages.all(req.ticket.id), { includeNotes: req.canHandle, brand: bot.brandName() });
     res.set({ 'Content-Type': 'text/html; charset=utf-8', 'Content-Disposition': `attachment; filename="ticket-${String(req.ticket.id).padStart(4, '0')}.html"` });
     res.send(html);
   });
@@ -340,6 +437,7 @@ module.exports = function startWeb(bot) {
     if (error) return res.status(400).json({ error });
     if (q.snippetByName.get(row.name)) return res.status(409).json({ error: 'A saved reply with that name already exists' });
     const id = Number(q.insertSnippet.run({ ...row, updated_by: req.user.name, updated_at: Date.now() }).lastInsertRowid);
+    log(req, 'snippet.create', row.name);
     res.json({ snippet: q.getSnippet.get(id) });
   });
   app.put('/api/snippets/:id', csrf, auth, admin, (req, res) => {
@@ -349,10 +447,16 @@ module.exports = function startWeb(bot) {
     if (error) return res.status(400).json({ error });
     const clash = q.snippetByName.get(row.name);
     if (clash && clash.id !== id) return res.status(409).json({ error: 'A saved reply with that name already exists' });
+    const before = q.getSnippet.get(id);
     q.updateSnippet.run({ ...row, id, updated_by: req.user.name, updated_at: Date.now() });
+    log(req, 'snippet.update', row.name, audit.diff(before, row));
     res.json({ snippet: q.getSnippet.get(id) });
   });
-  app.delete('/api/snippets/:id', csrf, auth, admin, (req, res) => { q.deleteSnippet.run(Number(req.params.id)); res.json({ ok: true }); });
+  app.delete('/api/snippets/:id', csrf, auth, admin, (req, res) => {
+    const sn = q.getSnippet.get(Number(req.params.id));
+    if (sn) { q.deleteSnippet.run(sn.id); log(req, 'snippet.delete', sn.name); }
+    res.json({ ok: true });
+  });
 
   // ---------- Blacklist ----------
   app.get('/api/admin/blacklist', auth, admin, (req, res) => res.json({ entries: q.listBlacklist.all() }));
@@ -360,103 +464,75 @@ module.exports = function startWeb(bot) {
     const userId = String(req.body?.user_id || '').trim();
     if (!SNOWFLAKE.test(userId)) return res.status(400).json({ error: 'Enter a Discord user ID' });
     const u = await bot.lookupUser(userId);
-    q.addBlacklist.run({ user_id: userId, user_name: u?.name || req.body?.user_name || null, reason: String(req.body?.reason || '').slice(0, 200) || null, added_by: req.user.name, created_at: Date.now() });
+    const reason = String(req.body?.reason || '').slice(0, 200) || null;
+    q.addBlacklist.run({ user_id: userId, user_name: u?.name || req.body?.user_name || null, reason, added_by: req.user.name, created_at: Date.now() });
+    log(req, 'blacklist.add', `${u?.name || 'user'} (${userId})`, reason ? { reason } : null);
     res.json({ ok: true });
   }));
-  app.delete('/api/admin/blacklist/:userId', csrf, auth, admin, (req, res) => { q.removeBlacklist.run(String(req.params.userId)); res.json({ ok: true }); });
+  app.delete('/api/admin/blacklist/:userId', csrf, auth, admin, (req, res) => {
+    const e = q.getBlacklist.get(String(req.params.userId));
+    if (e) { q.removeBlacklist.run(e.user_id); log(req, 'blacklist.remove', `${e.user_name || 'user'} (${e.user_id})`); }
+    res.json({ ok: true });
+  });
+
+  // ---------- Admin: general settings ----------
+  // Panels re-render on their own after a change.
+  app.get('/api/admin/settings', auth, admin, (req, res) => res.json({ values: settings.get(), fields: settings.describe(), brandName: bot.brandName() }));
+
+  app.put('/api/admin/settings', csrf, auth, admin, (req, res) => {
+    const patch = req.body && typeof req.body === 'object' ? req.body : {};
+    const before = settings.get();
+    const r = settings.update(patch);
+    if (r.error) return res.status(400).json({ error: r.error });
+    const changed = audit.diff(before, r.values, Object.keys(patch));
+    if (Object.keys(changed).length) log(req, 'settings.update', Object.keys(changed).map((k) => settings.DEFS[k]?.label || k).join(', '), changed);
+    res.json({ values: r.values, brandName: bot.brandName() });
+  });
 
   // ---------- Admin: ticket types & panels ----------
-  const refreshPanels = () => bot.refreshPanels().catch((err) => console.error('Panel refresh failed:', err.message));
-
-  function validateQuestions(list) {
-    if (list == null) return { value: null };
-    if (!Array.isArray(list) || list.length > 4) return { error: 'Up to 4 form questions' };
-    const out = [];
-    for (const raw of list) {
-      const label = String(raw?.label || '').trim();
-      if (!label) continue;
-      if (label.length > 45) return { error: 'Question labels must be 45 characters or fewer' };
-      out.push({
-        label,
-        style: raw.style === 'short' ? 'short' : 'paragraph',
-        required: raw.required !== false,
-        placeholder: String(raw.placeholder || '').trim().slice(0, 100),
-      });
-    }
-    return { value: out.length ? JSON.stringify(out) : null };
-  }
-
-  function validateType(body) {
-    const name = String(body.name || '').trim();
-    if (!name || name.length > 80) return { error: 'Name must be 1–80 characters' };
-    const emoji = String(body.emoji || '').trim();
-    const emojiOk = !emoji || /^<a?:\w{2,32}:\d{17,20}>$/.test(emoji) || (emoji.length <= 16 && /\p{Extended_Pictographic}/u.test(emoji) && !/[\w\s]/.test(emoji));
-    if (!emojiOk) return { error: 'Emoji must be a single emoji or a custom emoji like <:name:123456789012345678>' };
-    const roleIds = Array.isArray(body.role_ids) ? [...new Set(body.role_ids.map(String))] : [];
-    if (roleIds.some((r) => !SNOWFLAKE.test(r)) || roleIds.length > 25) return { error: 'Invalid roles' };
-    const categoryId = body.category_id ? String(body.category_id) : null;
-    if (categoryId && !SNOWFLAKE.test(categoryId)) return { error: 'Invalid category' };
-    const qs = validateQuestions(body.questions);
-    if (qs.error) return { error: qs.error };
-    return {
-      row: {
-        name,
-        emoji: emoji || null,
-        description: String(body.description || '').trim().slice(0, 100) || null,
-        role_ids: JSON.stringify(roleIds),
-        category_id: categoryId,
-        style: STYLES.includes(body.style) ? body.style : 'Primary',
-        enabled: body.enabled === false ? 0 : 1,
-        questions: qs.value,
-      },
-    };
-  }
-
   app.get('/api/admin/meta', auth, admin, (req, res) => res.json(bot.guildMeta()));
+
+  // People pickers: search server members by name, or resolve pasted user IDs.
+  app.get('/api/admin/members', auth, admin, wrap(async (req, res) => {
+    const q = String(req.query.q || '').trim();
+    if (SNOWFLAKE.test(q)) { const u = await bot.lookupUser(q); return res.json({ members: u ? [u] : [] }); }
+    res.json({ members: q.length >= 2 ? await bot.searchMembers(q) : [] });
+  }));
+  app.get('/api/admin/users', auth, admin, wrap(async (req, res) => {
+    const ids = String(req.query.ids || '').split(',').filter((x) => SNOWFLAKE.test(x)).slice(0, 25);
+    res.json({ users: await Promise.all(ids.map(async (id) => (await bot.lookupUser(id)) || { id, name: null })) });
+  }));
 
   app.get('/api/admin/types', auth, admin, (req, res) => {
     const counts = Object.fromEntries(db.prepare(`SELECT type_id, COUNT(*) AS n FROM tickets WHERE status = 'open' GROUP BY type_id`).all().map((r) => [r.type_id, r.n]));
-    res.json({ types: getTypes().map((t) => ({ ...t, open_count: counts[t.id] || 0 })) });
+    res.json({ types: getTypes().map((t) => ({ ...t, open_count: counts[t.id] || 0, roster_matches: t.roster_rule ? roster.countMatching(t.roster_rule) : 0 })) });
   });
 
+  const typeResult = (res, r) => (r.error ? res.status(r.status || 400).json({ error: r.error }) : res.json({ type: r.type }));
+  const TYPE_FIELDS = ['name', 'emoji', 'description', 'role_ids', 'user_ids', 'roster_rule', 'category_id', 'log_channel_id', 'style', 'enabled', 'questions'];
   app.post('/api/admin/types', csrf, auth, admin, (req, res) => {
-    if (getTypes().length >= 25) return res.status(400).json({ error: 'Discord allows at most 25 buttons per panel' });
-    const { row, error } = validateType(req.body || {});
-    if (error) return res.status(400).json({ error });
-    const id = Number(q.insertType.run(row).lastInsertRowid);
-    invalidateTypes();
-    refreshPanels();
-    res.json({ type: getType(id) });
+    const r = types.createType(req.body || {});
+    if (r.type) log(req, 'type.create', r.type.name);
+    typeResult(res, r);
   });
-
   app.put('/api/admin/types/:id', csrf, auth, admin, (req, res) => {
-    const id = Number(req.params.id);
-    if (!getType(id)) return res.status(404).json({ error: 'Type not found' });
-    const { row, error } = validateType(req.body || {});
-    if (error) return res.status(400).json({ error });
-    q.updateType.run({ ...row, id });
-    invalidateTypes();
-    refreshPanels();
-    res.json({ type: getType(id) });
+    const before = getType(Number(req.params.id));
+    const r = types.updateType(Number(req.params.id), req.body || {});
+    if (r.type) log(req, 'type.update', r.type.name, audit.diff(before, r.type, TYPE_FIELDS));
+    typeResult(res, r);
   });
 
   app.post('/api/admin/types/:id/move', csrf, auth, admin, (req, res) => {
-    const types = [...getTypes()];
-    const i = types.findIndex((t) => t.id === Number(req.params.id));
-    const j = i + (req.body?.dir === 'up' ? -1 : 1);
-    if (i < 0 || j < 0 || j >= types.length) return res.json({ ok: true });
-    [types[i], types[j]] = [types[j], types[i]];
-    db.transaction(() => types.forEach((t, idx) => q.setTypePosition.run(idx, t.id)))();
-    invalidateTypes();
-    refreshPanels();
+    const dir = req.body?.dir === 'up' ? 'up' : 'down';
+    types.moveType(Number(req.params.id), dir);
+    log(req, 'type.move', getType(Number(req.params.id))?.name, { direction: dir });
     res.json({ ok: true });
   });
 
   app.delete('/api/admin/types/:id', csrf, auth, admin, (req, res) => {
-    // Existing tickets keep their type name; only head staff/admins can handle them afterwards.
-    q.deleteType.run(Number(req.params.id));
-    invalidateTypes();
-    refreshPanels();
+    const t = getType(Number(req.params.id));
+    types.deleteType(Number(req.params.id));
+    if (t) log(req, 'type.delete', t.name);
     res.json({ ok: true });
   });
 
@@ -465,8 +541,24 @@ module.exports = function startWeb(bot) {
   app.post('/api/admin/panels', csrf, auth, admin, wrap(async (req, res) => {
     const channelId = String(req.body?.channel_id || '');
     if (!SNOWFLAKE.test(channelId)) return res.status(400).json({ error: 'Pick a channel' });
+    const { row, error } = panels.validate(req.body || {});
+    if (error) return res.status(400).json({ error });
     try {
-      const panel = await bot.postPanel(channelId, String(req.body.title || '').slice(0, 256) || null, String(req.body.description || '').slice(0, 1000) || null);
+      const panel = await bot.postPanel(channelId, row);
+      log(req, 'panel.create', row.title || 'Panel', { channel: channelId });
+      res.json({ panel });
+    } catch (err) {
+      res.status(502).json({ error: `Discord error: ${err.message}` });
+    }
+  }));
+
+  app.put('/api/admin/panels/:messageId', csrf, auth, admin, wrap(async (req, res) => {
+    const { row, error } = panels.validate(req.body || {});
+    if (error) return res.status(400).json({ error });
+    try {
+      const panel = await bot.updatePanel(String(req.params.messageId), row);
+      if (!panel) return res.status(404).json({ error: 'Panel not found' });
+      log(req, 'panel.update', row.title || 'Panel');
       res.json({ panel });
     } catch (err) {
       res.status(502).json({ error: `Discord error: ${err.message}` });
@@ -474,8 +566,53 @@ module.exports = function startWeb(bot) {
   }));
 
   app.delete('/api/admin/panels/:messageId', csrf, auth, admin, wrap(async (req, res) => {
+    const p = q.getPanel.get(String(req.params.messageId));
     await bot.deletePanel(String(req.params.messageId));
+    if (p) log(req, 'panel.delete', p.title || 'Panel');
     res.json({ ok: true });
+  }));
+
+  // ---------- Admin: roster link ----------
+  // Status, and what roster rules can be built from (rosters, ranks, departments in the synced directory).
+  app.get('/api/admin/roster', auth, admin, (req, res) => res.json({ ...roster.status(), options: roster.options(), maxRuleUsers: roster.MAX_RULE_USERS }));
+  // How many members a rule (not saved yet) would match, for the type editor.
+  app.post('/api/admin/roster/preview', csrf, auth, admin, (req, res) => {
+    const rule = roster.normalizeRule(req.body?.rule);
+    res.json({ rule, count: rule ? roster.countMatching(rule) : 0 });
+  });
+  app.post('/api/admin/roster/sync', csrf, auth, admin, limit, wrap(async (req, res) => {
+    if (!roster.configured()) return res.status(400).json({ error: 'Set the roster address (Settings → Roster) and ROSTER_SECRET in .env first' });
+    const r = await roster.sync();
+    if (r.ok) await roster.pushStats();
+    log(req, 'roster.sync', null, r.ok ? { members: r.count } : { error: r.error });
+    res.json({ ...roster.status(), options: roster.options(), result: r });
+  }));
+
+  // ---------- Admin: system, backups, audit log ----------
+  app.get('/api/admin/system', auth, admin, (req, res) => {
+    const file = path.resolve(cfg.dbPath);
+    const size = (f) => { try { return fs.statSync(f).size; } catch { return 0; } };
+    const counts = db.prepare(`SELECT COUNT(*) AS total, COALESCE(SUM(status = 'open'), 0) AS open FROM tickets WHERE guild_id = ?`).get(cfg.guildId);
+    res.json({
+      version, node: process.version, startedAt: STARTED, uptime: Math.round((Date.now() - STARTED) / 1000),
+      discord: bot.health ? bot.health() : { ready: bot.isReady() },
+      db: { size: size(file) + size(`${file}-wal`), tickets: counts.total, open: counts.open, messages: db.prepare('SELECT COUNT(*) AS n FROM messages').get().n },
+      backups: backup.status(),
+      roster: roster.status(),
+    });
+  });
+
+  app.get('/api/admin/audit', auth, admin, (req, res) => {
+    const before = Number(req.query.before) || undefined;
+    res.json({ entries: audit.list({ before, limit: 50 }) });
+  });
+
+  // A fresh, consistent copy of the database. Keep it private: it holds every transcript.
+  app.get('/api/admin/backup', auth, admin, wrap(async (req, res) => {
+    const file = await backup.forDownload();
+    log(req, 'backup.download');
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+    res.download(file, `tickets-backup-${stamp}.db`, () => fs.rm(file, { force: true }, () => {}));
   }));
 
   // ---------- Live updates (Server-Sent Events) ----------

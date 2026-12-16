@@ -1,12 +1,32 @@
+const { version } = require('../package.json');
 const bot = require('./bot');
 const startWeb = require('./web');
+const backup = require('./backup');
+const roster = require('./roster');
 const { db } = require('./db');
 
+console.log(`Ticket bot v${version} on Node ${process.version}`);
 const server = startWeb(bot);
-bot.start().catch((err) => {
-  console.error('Discord login failed:', err.message);
-  process.exit(1);
-});
+backup.start();
+roster.start();
+
+// If Discord login fails, keep the dashboard up (it shows the reason) and try again every minute,
+// instead of exiting and leaving a blank page in the browser.
+async function login() {
+  try {
+    await bot.start();
+    bot.status.error = null;
+  } catch (err) {
+    const hint = {
+      TokenInvalid: 'DISCORD_TOKEN is wrong: Developer Portal → Bot → Reset Token, then update .env and restart.',
+      DisallowedIntents: 'Turn on Message Content Intent: Developer Portal → Bot → Privileged Gateway Intents.',
+    }[err.code] || 'Retrying in a minute.';
+    bot.status.error = `${err.message}. ${hint}`;
+    console.error(`Discord login failed: ${bot.status.error}`);
+    setTimeout(login, 60_000).unref();
+  }
+}
+login();
 
 process.on('unhandledRejection', (err) => console.error('Unhandled rejection:', err));
 

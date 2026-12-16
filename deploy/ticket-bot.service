@@ -1,0 +1,37 @@
+# systemd unit for the ticket bot.
+#
+# Install:
+#   sudo cp deploy/ticket-bot.service /etc/systemd/system/
+#   sudo nano /etc/systemd/system/ticket-bot.service   # check User and WorkingDirectory
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now ticket-bot
+#
+# Logs:     journalctl -u ticket-bot -f
+# Update:   cd /srv/ticket-bot && git pull && npm ci --omit=dev && sudo systemctl restart ticket-bot
+
+[Unit]
+Description=Discord ticket bot and dashboard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/srv/ticket-bot
+# If Node came from nvm, put its full path here (run: which node).
+ExecStart=/usr/bin/env node src/index.js
+Environment=NODE_ENV=production
+Restart=always
+RestartSec=5
+# Give the bot time to log out of Discord and flush the database on stop.
+TimeoutStopSec=15
+
+# Hardening: the bot only needs to write its data folder.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=/srv/ticket-bot/data
+
+[Install]
+WantedBy=multi-user.target

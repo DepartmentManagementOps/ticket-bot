@@ -16,15 +16,39 @@
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
+  <noscript><p class="boot-msg">The dashboard needs JavaScript.</p></noscript>
+  <div id="discord-down" class="banner-err" role="alert" hidden></div>
+  <div id="hq-banner" class="banner-info" hidden>Staff handle tickets on HQ. This dashboard stays open to admins in case HQ is unavailable. <a href="#">Open HQ</a></div>
+
+  <!-- Shown when the dashboard can't start (server unreachable or an error), instead of a blank page -->
+  <section id="boot-error" class="boot-msg" role="alert" hidden>
+    <h1>Can't load the dashboard</h1>
+    <p data-msg></p>
+    <p><button class="btn solid" type="button" data-reload>Try again</button></p>
+  </section>
 
   <!-- Login -->
   <section id="login" class="login" hidden>
-    <div class="login-card">
-      <img class="seal" src="/assets/img/seal.png" alt="" width="96" height="96">
-      <p class="dateline" data-brand>Repairs &amp; Advancement</p>
-      <h1 class="display">Ticket desk</h1>
-      <p class="lead-note">Every request is a file: opened, answered, closed and kept on record. Sign in with Discord to see yours, or to work the queue if you're on staff.</p>
-      <a class="btn solid btn-lg" href="/auth/login">Sign in with Discord</a>
+    <div class="login-panel">
+      <div class="login-brand">
+        <img class="seal" src="/assets/img/seal.png" alt="" width="112" height="112">
+        <p class="dateline" data-brand>Tickets</p>
+        <h1 class="display">Ticket desk</h1>
+        <p class="lead-note">Every request is a file: opened, answered, closed and kept on record.</p>
+        <ol class="login-points">
+          <li><b>Live.</b> Replies, claims and closures appear the moment they happen in Discord.</li>
+          <li><b>Private.</b> You see your own tickets, or the queues you staff — nothing else.</li>
+          <li><b>On record.</b> A full transcript of every ticket, kept for good.</li>
+        </ol>
+      </div>
+      <div class="login-card">
+        <p class="file-no">SIGN IN</p>
+        <h2>Welcome back</h2>
+        <p class="hint">Use your Discord account. The desk only reads your username and avatar.</p>
+        <a class="btn discord btn-lg" href="/auth/login"><svg class="dc-logo" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128c.126-.094.252-.192.372-.292a.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.03zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg><span>Continue with Discord</span></a>
+        <p class="fine">You'll approve the sign-in on Discord and come straight back here.</p>
+        <p class="hint hq-note" id="hq-note" hidden><b>Staff:</b> tickets are handled on HQ. <a href="#">Open HQ</a>. Sign in here to read tickets you opened.</p>
+      </div>
     </div>
   </section>
 
@@ -32,22 +56,37 @@
   <div id="app" class="app" hidden>
     <header class="bar">
       <div class="bar-in">
-        <a class="brand" href="#/"><span data-brand>Repairs &amp; Advancement</span><span class="brand-tag">Tickets</span></a>
+        <a class="brand" href="#/"><span data-brand>Tickets</span><span class="brand-tag">Tickets</span></a>
         <nav id="nav" aria-label="Main">
           <a href="#/" data-nav="tickets">Tickets</a>
           <a href="#/analytics" data-nav="analytics" data-staff hidden>Analytics</a>
           <a href="#/settings" data-nav="settings" id="settings-link" hidden>Settings</a>
         </nav>
         <div class="bar-right">
+          <button id="cmdk-open" class="cmdk-btn" type="button" aria-label="Search or jump to (Ctrl K)">
+            <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.8" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="m10.6 10.6 3.4 3.4" stroke="currentColor" stroke-width="1.4"/></svg>
+            <span>Search or jump to…</span><kbd data-mod>Ctrl K</kbd>
+          </button>
           <span id="live" class="live" title="Live updates">Offline</span>
           <button id="notify" class="icon-btn" type="button" title="Desktop notifications for new tickets" data-staff hidden aria-pressed="false">
             <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5a4 4 0 0 0-4 4V9l-1.5 2.5h11L12 9V5.5a4 4 0 0 0-4-4ZM6.5 13a1.5 1.5 0 0 0 3 0" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>
           </button>
-          <div class="theme-sw" role="group" aria-label="Theme">
-            <button type="button" data-theme-set="auto">Auto</button><button type="button" data-theme-set="light">Light</button><button type="button" data-theme-set="dark">Dark</button>
+          <div class="acct">
+            <button id="acct-btn" class="acct-btn" type="button" aria-haspopup="true" aria-expanded="false">
+              <img id="me-avatar" class="av-img" alt="" width="28" height="28"><span id="me-name"></span>
+              <svg width="10" height="6" viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>
+            </button>
+            <div id="acct-pop" class="pop acct-pop" hidden>
+              <div class="acct-head"><b data-me-name></b><span class="hint" data-me-role></span></div>
+              <div class="acct-row"><span>Theme</span>
+                <div class="theme-sw" role="group" aria-label="Theme">
+                  <button type="button" data-theme-set="auto">Auto</button><button type="button" data-theme-set="light">Light</button><button type="button" data-theme-set="dark">Dark</button>
+                </div>
+              </div>
+              <button type="button" data-open-keys>Keyboard shortcuts <kbd>?</kbd></button>
+              <button id="logout" type="button">Sign out</button>
+            </div>
           </div>
-          <span class="me"><img id="me-avatar" class="av-img" alt="" width="28" height="28"><span id="me-name"></span></span>
-          <button id="logout" class="linkish" type="button">Sign out</button>
         </div>
       </div>
     </header>
@@ -88,16 +127,8 @@
       </aside>
 
       <main id="main" class="main" tabindex="-1">
-        <div id="empty" class="empty-state">
-          <img class="seal-mark" src="/assets/img/seal.png" alt="" width="120" height="120">
-          <p class="display sm">Pick a file from the list</p>
-          <dl class="keys">
-            <div><dt><kbd>/</kbd></dt><dd>Search</dd></div>
-            <div><dt><kbd>J</kbd> <kbd>K</kbd></dt><dd>Next / previous ticket</dd></div>
-            <div><dt><kbd>R</kbd></dt><dd>Reply</dd></div>
-            <div><dt><kbd>N</kbd></dt><dd>Internal note</dd></div>
-            <div><dt><kbd>Esc</kbd></dt><dd>Back to the list</dd></div>
-          </dl>
+        <div id="empty" class="home-wrap">
+          <div id="home" class="home"></div>
         </div>
 
         <!-- Ticket -->
@@ -164,6 +195,8 @@
             </div>
             <div class="page-tools">
               <select id="a-type" class="field sm" aria-label="Ticket type"><option value="">All types</option></select>
+              <a id="a-export" class="btn sm" href="/api/analytics/export.csv" download title="Every ticket opened in the period, as a spreadsheet">
+                <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v8m0 0 3.2-3.2M8 10 4.8 6.8M2.5 13.5h11" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>Export CSV</a>
               <div id="a-range" class="seg">
                 <button type="button" data-days="7">7 days</button>
                 <button type="button" data-days="14" class="on">14 days</button>
@@ -183,50 +216,126 @@
               <h1 class="page-title">Settings</h1>
             </div>
             <div id="s-tabs" class="seg">
-              <button type="button" data-tab="types" class="on">Ticket types</button>
+              <button type="button" data-tab="general" class="on">General</button>
+              <button type="button" data-tab="types">Ticket types</button>
               <button type="button" data-tab="panels">Panels</button>
               <button type="button" data-tab="snippets">Saved replies</button>
               <button type="button" data-tab="blacklist">Blacklist</button>
+              <button type="button" data-tab="roster">Roster</button>
+              <button type="button" data-tab="system">System</button>
             </div>
           </header>
 
           <div class="s-body">
-            <section class="block" data-pane="types">
+            <section class="block" data-pane="general">
+              <div class="block-h"><h2>General</h2></div>
+              <p class="hint">How the bot behaves. Changes apply straight away and update every posted panel. In any channel or role field you can pick from the list or paste a Discord ID (Developer Mode → right-click → Copy ID).</p>
+              <div id="setup-todo"></div>
+              <form id="general-form" class="form sheet">
+                <h3>Staff &amp; channels</h3>
+                <div class="grid2">
+                  <label>Head staff role <input name="staffRoleId" class="field" list="dl-roles" data-pick="role" placeholder="Pick a role or paste its ID — empty = admins only" autocomplete="off">
+                    <span class="hint">Sees and handles every ticket type.</span></label>
+                  <label>Default category for ticket channels <input name="categoryId" class="field" list="dl-categories" data-pick="category" placeholder="Pick a category or paste its ID" autocomplete="off">
+                    <span class="hint">Used when a type has no category of its own.</span></label>
+                  <label>Default transcript channel <input name="logChannelId" class="field" list="dl-channels" data-pick="channel" placeholder="Pick a channel or paste its ID — empty = none" autocomplete="off">
+                    <span class="hint">Closed-ticket summaries and transcripts, for types without their own channel.</span></label>
+                  <label>Open tickets per user <input name="maxOpen" type="number" class="field" min="1" max="25" required></label>
+                  <label>Ticket channel name <input name="channelNameTemplate" class="field" maxlength="60" required placeholder="{type}-{number}">
+                    <span class="hint">Placeholders: <code>{type}</code>, <code>{number}</code>, <code>{user}</code>. Must include <code>{number}</code>. Preview: <b data-name-preview></b></span></label>
+                  <label>Remind the team after (minutes) <input name="remindAfterMinutes" type="number" class="field" min="0" max="1440" required>
+                    <span class="hint">Re-pings the type's roles and people once if a ticket is unclaimed and unanswered. 0 = off.</span></label>
+                </div>
+                <h3>Closing</h3>
+                <div class="grid2">
+                  <label>Delete the channel after (seconds) <input name="closeDelaySeconds" type="number" class="field" min="0" max="60" required></label>
+                  <div>
+                    <label class="check"><input type="checkbox" name="dmOnClose"> DM the opener a summary</label>
+                    <label class="check"><input type="checkbox" name="dmTranscript"> Attach the transcript to that DM (no internal notes)</label>
+                    <label class="check"><input type="checkbox" name="ratings"> Ask the opener for a 1–5 star rating</label>
+                  </div>
+                  <label>Warn about inactivity after (hours) <input name="autoCloseHours" type="number" class="field" min="0" max="720" required>
+                    <span class="hint">0 = never auto-close.</span></label>
+                  <label>Then close after (hours) <input name="autoCloseGraceHours" type="number" class="field" min="1" max="720" required></label>
+                </div>
+                <h3>Branding &amp; messages</h3>
+                <div class="grid2">
+                  <label>Brand name <input name="brandName" class="field" maxlength="60" data-brand-placeholder>
+                    <span class="hint">Dashboard, panels and transcripts. Empty = the server name.</span></label>
+                  <label>Embed colour <span class="color-pair"><input type="color" data-color-pick aria-label="Pick colour"><input name="embedColor" class="field" maxlength="7" pattern="#?[0-9a-fA-F]{6}" required></span></label>
+                </div>
+                <label>Default panel title <input name="panelTitle" class="field" maxlength="256"></label>
+                <label>Default panel text <textarea name="panelDescription" class="field" rows="2" maxlength="1000"></textarea></label>
+                <div class="grid2">
+                  <label>Line under a new ticket <input name="welcomeMessage" class="field" maxlength="200">
+                    <span class="hint">Empty = no line.</span></label>
+                  <label>Question for types without their own form <input name="defaultQuestion" class="field" maxlength="45"></label>
+                </div>
+                <div class="form-actions"><button class="btn solid" type="submit">Save settings</button><span class="hint" data-saved></span></div>
+              </form>
+            </section>
+
+            <section class="block" data-pane="types" hidden>
               <div class="block-h"><h2>Ticket types <span class="count" id="types-count"></span></h2><button id="new-type" class="btn solid" type="button">New type</button></div>
-              <p class="hint">Each type is a button on the panel with its own form. Only its roles (plus your head staff role) can see and handle its tickets. Changes update every posted panel.</p>
+              <p class="hint">Each type is an option on your panels, with its own form, team and transcript channel. Only its roles, people and roster access (plus the head staff role, if set) can see and handle its tickets. Changes update every posted panel.</p>
               <div id="type-editor-slot"></div>
               <ul id="types" class="ledger"></ul>
             </section>
 
             <section class="block" data-pane="panels" hidden>
-              <div class="block-h"><h2>Panels</h2></div>
-              <p class="hint">The message people click to open a ticket. You can also post one with <code>/panel</code>.</p>
+              <div class="block-h"><h2>Panels <span class="count" id="panels-count"></span></h2><button id="new-panel" class="btn solid" type="button">New panel</button></div>
+              <p class="hint">A panel is the message people use to open a ticket: its own channel, text, colour and set of ticket types, shown as a dropdown or as buttons. Make as many as you like (e.g. one for support, one for reports).</p>
+              <div id="panel-editor-slot"></div>
               <ul id="panels" class="ledger"></ul>
-              <form id="panel-form" class="form sheet">
-                <h3>Post a new panel</h3>
-                <label>Channel<select name="channel_id" class="field" required></select></label>
-                <label>Title <input name="title" class="field" maxlength="256" placeholder="Need help?"></label>
-                <label>Description <textarea name="description" class="field" rows="2" maxlength="1000" placeholder="Pick the option that fits best…"></textarea></label>
-                <div><button class="btn solid" type="submit">Post panel</button></div>
-              </form>
             </section>
 
             <section class="block" data-pane="snippets" hidden>
               <div class="block-h"><h2>Saved replies <span class="count" id="snip-count"></span></h2><button id="new-snippet" class="btn solid" type="button">New reply</button></div>
-              <p class="hint">Staff insert these from the composer, or send one with <code>/snippet</code> in a ticket.</p>
+              <p class="hint">Staff insert these from the composer, or send one with the <b>Saved reply</b> button in a ticket.</p>
               <div id="snippet-editor-slot"></div>
               <ul id="snippets" class="ledger"></ul>
             </section>
 
             <section class="block" data-pane="blacklist" hidden>
               <div class="block-h"><h2>Blacklist <span class="count" id="bl-count"></span></h2></div>
-              <p class="hint">Blocked users can't open tickets. Also available in Discord with <code>/blacklist</code>.</p>
+              <p class="hint">Blocked users can't open tickets.</p>
               <form id="bl-form" class="form sheet inline">
                 <label>Discord user ID <input name="user_id" class="field" inputmode="numeric" pattern="\d{17,20}" required placeholder="123456789012345678"></label>
                 <label>Reason <input name="reason" class="field" maxlength="200" placeholder="Optional"></label>
                 <div><button class="btn solid" type="submit">Block</button></div>
               </form>
               <ul id="blacklist" class="ledger"></ul>
+            </section>
+
+            <section class="block" data-pane="roster" hidden>
+              <div class="block-h"><h2>Roster</h2><button id="roster-sync" class="btn" type="button">Sync now</button></div>
+              <p class="hint">Connects the bot to the DMO Roster. Staff see the opener's roster entry on every ticket, ticket types can be opened up to members by rank, roster or department, and each staff member's ticket stats appear on their roster profile (Tickets tab).</p>
+              <div id="roster-status" class="sys-grid"></div>
+              <div id="roster-setup"></div>
+              <form id="roster-form" class="form sheet">
+                <h3>Link</h3>
+                <label>Roster address <input name="rosterUrl" class="field" type="url" maxlength="200" placeholder="https://your-roster.pages.dev" autocomplete="off">
+                  <span class="hint">The roster site's own address. Empty = off. The secret goes in <code>.env</code> as <code>ROSTER_SECRET</code>, and the same value on the roster as <code>TICKETS_SECRET</code>.</span></label>
+                <label class="check"><input type="checkbox" name="rosterCard"> Post the opener's roster card in new ticket channels (rank, roster, departments, LOA)</label>
+                <label class="check"><input type="checkbox" name="rosterStats"> Send each staff member's ticket stats to the roster every 15 minutes</label>
+                <label class="check"><input type="checkbox" name="hqDesk"> Handle tickets on HQ (staff are sent there; admins and ticket openers can still use this dashboard)</label>
+                <div class="form-actions"><button class="btn solid" type="submit">Save</button><span class="hint" data-saved></span></div>
+              </form>
+              <div id="roster-dir"></div>
+            </section>
+
+            <section class="block" data-pane="system" hidden>
+              <div class="block-h"><h2>System</h2><button id="sys-refresh" class="btn" type="button">Refresh</button></div>
+              <p class="hint">Health of the bot and dashboard, database backups, and a record of every settings change.</p>
+              <div id="sys-status" class="sys-grid"></div>
+              <div class="sheet sys-backups">
+                <div class="block-h"><h3>Backups</h3><a id="sys-download" class="btn solid" href="/api/admin/backup" download>Download a backup now</a></div>
+                <p class="hint" id="sys-backup-hint"></p>
+                <ul id="sys-backup-list" class="ledger compact"></ul>
+              </div>
+              <div class="block-h" style="margin-top:22px"><h3>Audit log</h3><span class="hint">Who changed what in Settings</span></div>
+              <ul id="audit" class="ledger audit"></ul>
+              <button id="audit-more" class="linkish" type="button" hidden>Show older</button>
             </section>
           </div>
         </section>
@@ -250,6 +359,39 @@
       <h3 class="dlg-title" data-title></h3>
       <label><span data-label></span><input name="value" class="field" maxlength="100" required></label>
       <div class="dlg-actions"><button class="btn" value="cancel" type="submit" formnovalidate>Cancel</button><button class="btn solid" value="ok" type="submit">Save</button></div>
+    </form>
+  </dialog>
+
+  <!-- Suggestions for channel/role fields (filled from the server) -->
+  <datalist id="dl-roles"></datalist><datalist id="dl-categories"></datalist><datalist id="dl-channels"></datalist>
+
+  <!-- Command palette (Ctrl/Cmd K) -->
+  <dialog id="cmdk" class="cmdk" aria-label="Search or jump to">
+    <div class="cmdk-in">
+      <svg width="17" height="17" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.8" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="m10.6 10.6 3.4 3.4" stroke="currentColor" stroke-width="1.4"/></svg>
+      <input id="cmdk-q" type="text" placeholder="Ticket number, name, subject, or a command…" autocomplete="off" spellcheck="false" role="combobox" aria-controls="cmdk-list" aria-expanded="true">
+      <kbd>Esc</kbd>
+    </div>
+    <ul id="cmdk-list" class="cmdk-list" role="listbox"></ul>
+    <div class="cmdk-foot"><span><kbd>↑</kbd> <kbd>↓</kbd> to move</span><span><kbd>Enter</kbd> to open</span><span><kbd>Esc</kbd> to close</span></div>
+  </dialog>
+
+  <!-- Keyboard shortcuts -->
+  <dialog id="keys-dlg" class="dlg">
+    <form method="dialog" class="form">
+      <h3 class="dlg-title">Keyboard shortcuts</h3>
+      <dl class="keys">
+        <div><dt><kbd data-mod>Ctrl K</kbd></dt><dd>Search or jump to anything</dd></div>
+        <div><dt><kbd>/</kbd></dt><dd>Search the ticket list</dd></div>
+        <div><dt><kbd>J</kbd> <kbd>K</kbd></dt><dd>Next / previous ticket</dd></div>
+        <div><dt><kbd>R</kbd></dt><dd>Reply</dd></div>
+        <div><dt><kbd>N</kbd></dt><dd>Internal note</dd></div>
+        <div><dt><kbd>G</kbd> <kbd>H</kbd></dt><dd>Go to the overview</dd></div>
+        <div><dt><kbd>G</kbd> <kbd>A</kbd></dt><dd>Go to analytics</dd></div>
+        <div><dt><kbd>?</kbd></dt><dd>This list</dd></div>
+        <div><dt><kbd>Esc</kbd></dt><dd>Back / close</dd></div>
+      </dl>
+      <div class="dlg-actions"><button class="btn" value="ok" type="submit">Done</button></div>
     </form>
   </dialog>
 

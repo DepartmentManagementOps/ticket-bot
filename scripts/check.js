@@ -120,11 +120,11 @@ async function checkConfig() {
   report('pass', '.env file', 'found');
 
   let ok = true;
-  for (const k of ['DISCORD_TOKEN', 'CLIENT_ID', 'CLIENT_SECRET', 'GUILD_ID', 'STAFF_ROLE_ID', 'SESSION_SECRET']) {
+  for (const k of ['DISCORD_TOKEN', 'CLIENT_ID', 'CLIENT_SECRET', 'GUILD_ID', 'SESSION_SECRET']) {
     const v = env[k];
     if (!v || /^your-|^role-id|^change-me$/.test(v)) { report('fail', k, 'missing or still the example value', 'Fill it in .env (see README)'); ok = false; }
   }
-  for (const k of ['CLIENT_ID', 'GUILD_ID', 'STAFF_ROLE_ID', 'TICKET_CATEGORY_ID', 'LOG_CHANNEL_ID']) {
+  for (const k of ['CLIENT_ID', 'GUILD_ID']) {
     if (env[k] && !SNOWFLAKE.test(env[k]) && !/^your-|^role-id/.test(env[k])) report('fail', k, `"${env[k]}" isn't a Discord ID`, 'Turn on Developer Mode in Discord, right-click → Copy ID');
   }
   if (env.SESSION_SECRET && env.SESSION_SECRET !== 'change-me' && env.SESSION_SECRET.length < 32) {
@@ -148,6 +148,26 @@ async function checkConfig() {
     }).once('listening', () => { srv.close(); report('pass', `Port ${port}`, 'free'); resolve(); }).listen(port, '127.0.0.1');
   });
   return ok;
+}
+
+// Settings saved on the dashboard, read-only. Falls back to old .env values before first start.
+function botSettings() {
+  const out = { staffRoleId: env.STAFF_ROLE_ID || null, categoryId: env.TICKET_CATEGORY_ID || null, logChannelId: env.LOG_CHANNEL_ID || null, types: 0 };
+  const file = env.DB_PATH || 'data/tickets.db';
+  if (!fs.existsSync(file)) return out;
+  try {
+    const Database = require('better-sqlite3');
+    const db = new Database(file, { readonly: true, fileMustExist: true });
+    try {
+      for (const r of db.prepare(`SELECT key, value FROM settings WHERE key IN ('staffRoleId', 'categoryId', 'logChannelId')`).all()) out[r.key] = JSON.parse(r.value);
+      if (db.prepare(`SELECT 1 FROM settings WHERE key = '_imported'`).get()) {
+        for (const k of ['staffRoleId', 'categoryId', 'logChannelId']) if (!db.prepare('SELECT 1 FROM settings WHERE key = ?').get(k)) out[k] = null;
+      }
+    } catch { /* older database without a settings table */ }
+    try { out.types = db.prepare('SELECT COUNT(*) AS n FROM ticket_types').get().n; } catch { /* none */ }
+    db.close();
+  } catch { /* unreadable: keep .env values */ }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -191,8 +211,13 @@ async function checkDiscord() {
   report('pass', 'Server (GUILD_ID)', guild.body.name);
 
   const roles = guild.body.roles || [];
-  const staff = roles.find((r) => r.id === env.STAFF_ROLE_ID);
-  report(staff ? 'pass' : 'fail', 'Head staff role', staff ? `@${staff.name}` : 'STAFF_ROLE_ID not found in this server', 'Right-click the role in Server Settings → Roles → Copy ID');
+  const bot = botSettings();
+  if (!bot.staffRoleId) report('warn', 'Head staff role', 'not set — only admins and per-type roles handle tickets', 'Dashboard → Settings → General');
+  else {
+    const staff = roles.find((r) => r.id === bot.staffRoleId);
+    report(staff ? 'pass' : 'fail', 'Head staff role', staff ? `@${staff.name}` : 'the saved head staff role was deleted', 'Pick another on the dashboard → Settings → General');
+  }
+  report(bot.types ? 'pass' : 'warn', 'Ticket types', bot.types ? `${bot.types} set up` : 'none yet', 'Dashboard → Settings → Ticket types');
 
   const member = await discord(`/guilds/${env.GUILD_ID}/members/${me.body.id}`);
   if (member.status === 200) {
@@ -206,10 +231,10 @@ async function checkDiscord() {
       `Give the bot's role these permissions, or re-invite: ${invite}`);
   }
 
-  for (const [k, label, type] of [['TICKET_CATEGORY_ID', 'Ticket category', 4], ['LOG_CHANNEL_ID', 'Log channel', 0]]) {
-    if (!env[k]) continue;
-    const ch = await discord(`/channels/${env[k]}`);
-    if (ch.status !== 200) report('fail', label, `${k} not found or bot can't see it`, 'Check the ID and that the bot can view it');
+  for (const [k, label, type] of [['categoryId', 'Default ticket category', 4], ['logChannelId', 'Log channel', 0]]) {
+    if (!bot[k]) continue;
+    const ch = await discord(`/channels/${bot[k]}`);
+    if (ch.status !== 200) report('fail', label, `the saved ${label.toLowerCase()} was deleted or the bot can't see it`, 'Pick another on the dashboard → Settings → General');
     else if (type === 4 && ch.body.type !== 4) report('fail', label, `#${ch.body.name} is not a category`);
     else report('pass', label, ch.body.name);
   }
@@ -248,6 +273,38 @@ async function checkDomain() {
   }
 }
 
+// DMO Roster link (optional): ROSTER_SECRET in .env, the address in Settings → Roster.
+async function checkRoster() {
+  const secret = env.ROSTER_SECRET || '';
+  let url = '';
+  try {
+    const Database = require('better-sqlite3');
+    const db = new Database(env.DB_PATH || 'data/tickets.db', { readonly: true, fileMustExist: true });
+    const row = db.prepare("SELECT value FROM settings WHERE key = 'rosterUrl'").get();
+    db.close();
+    url = row ? String(JSON.parse(row.value) || '') : '';
+  } catch { /* no database yet */ }
+  if (!secret && !url) return;
+  section('DMO Roster link');
+  if (secret.length < 32) return report('fail', 'ROSTER_SECRET', secret ? 'shorter than 32 characters' : 'not set', 'Add ROSTER_SECRET to .env (openssl rand -hex 32) and the same value as TICKETS_SECRET on the roster');
+  report('pass', 'ROSTER_SECRET', 'set');
+  if (!url) return report('warn', 'Roster address', 'not set', 'Dashboard → Settings → Roster');
+  const crypto = require('crypto');
+  const pathQ = '/api/tickets/directory';
+  const ts = Math.floor(Date.now() / 1000);
+  const sig = crypto.createHmac('sha256', secret).update(`${ts}.GET.${pathQ}.${crypto.createHash('sha256').update('').digest('hex')}`).digest('hex');
+  try {
+    const r = await fetch(url.replace(/\/+$/, '') + pathQ, { headers: { 'X-Tickets-Timestamp': String(ts), 'X-Tickets-Signature': sig }, signal: AbortSignal.timeout(15_000) });
+    const out = await r.json().catch(() => null);
+    if (r.ok && out?.ok) report('pass', 'Roster reachable', `${url} · ${out.members.length} linked members`);
+    else if (r.status === 404) report('fail', 'Roster reachable', `${url} answered 404`, 'Set TICKETS_SECRET on the roster (Cloudflare → the roster → Settings → Variables and Secrets) and redeploy it');
+    else if (r.status === 403) report('fail', 'Roster reachable', 'signature refused', 'ROSTER_SECRET must equal the roster\'s TICKETS_SECRET, and this server\'s clock must be right (timedatectl)');
+    else report('fail', 'Roster reachable', `HTTP ${r.status}${out?.error ? `: ${out.error}` : ''}`);
+  } catch (err) {
+    report('fail', 'Roster reachable', err.cause?.code || err.message, 'Check the roster address in Settings → Roster');
+  }
+}
+
 // ---------------------------------------------------------------------------
 (async () => {
   console.log(`${C.b}Ticket bot pre-flight check${C.x}  ${C.d}${os.hostname()} · ${new Date().toISOString()}${C.x}`);
@@ -257,6 +314,7 @@ async function checkDomain() {
   if (configOk) await checkDiscord();
   else { section('Discord'); report('warn', 'Skipped', 'fix the .env values above first'); }
   await checkDomain();
+  await checkRoster();
 
   console.log(`\n${C.b}Result:${C.x} ${C.g}${counts.pass} passed${C.x}, ${C.y}${counts.warn} warnings${C.x}, ${C.r}${counts.fail} failed${C.x}`);
   console.log(counts.fail ? `${C.r}Fix the failed items above, then run this again.${C.x}` : `${C.g}This server is ready. Start it with: npm start${C.x}`);

@@ -16,7 +16,7 @@ const state = {
   hasMore: false,
   current: null,        // open ticket object
   canHandle: false,     // may the user act on the open ticket?
-  detail: null,         // { history, recent, blacklisted }
+  detail: null,         // { history, recent, blacklisted, roster }
   messages: [],         // messages of the open ticket
   mode: 'reply',        // composer: reply | note
   snippets: [],
@@ -33,6 +33,8 @@ async function api(url, opts = {}) {
   });
   if (res.status === 401) { showLogin(); throw new Error('Not logged in'); }
   const data = await res.json().catch(() => ({}));
+  // Staff handle tickets on HQ while it is the desk.
+  if (res.status === 403 && data.hq) { location.href = data.hq; throw new Error('HANDLED_ON_HQ'); }
   if (!res.ok) throw new Error(data.error || res.statusText);
   return data;
 }
@@ -56,7 +58,25 @@ function md(s) {
     .replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
 }
 
-const defaultAvatar = 'https://cdn.discordapp.com/embed/avatars/0.png';
+// Avatars: the Discord picture, or coloured initials when there is none or it fails to load.
+const AV_COLORS = ['#6f8f52', '#557a96', '#9a6352', '#7d6496', '#4f8f82', '#8f7c45', '#62708a', '#a05f6e'];
+function initialsAvatar(name) {
+  const words = String(name || '?').trim().split(/\s+/).filter(Boolean);
+  const ini = ((words[0]?.[0] || '?') + (words.length > 1 ? words.at(-1)[0] : '')).toUpperCase();
+  let h = 0;
+  for (const c of String(name || '')) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="${AV_COLORS[h % AV_COLORS.length]}"/>`
+    + `<text x="50%" y="50%" dominant-baseline="central" text-anchor="middle" font-family="Helvetica,Arial,sans-serif" font-size="26" font-weight="700" fill="#fff">${esc(ini)}</text></svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+const av = (url, name, cls = '') => `<img class="av-img${cls ? ` ${cls}` : ''}" src="${esc(url || initialsAvatar(name))}" data-name="${esc(name || '')}" alt="" loading="lazy">`;
+document.addEventListener('error', (e) => {
+  const img = e.target;
+  if (img?.tagName === 'IMG' && img.classList.contains('av-img') && !img.dataset.fallback) {
+    img.dataset.fallback = '1';
+    img.src = initialsAvatar(img.dataset.name || img.alt || '?');
+  }
+}, true);
 const fileNo = (id) => String(id).padStart(4, '0');
 const fmtTime = (ts) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 const fmtDay = (ts) => new Date(ts).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
@@ -126,17 +146,50 @@ function setBrand(name) {
   document.title = `Tickets · ${name}`;
 }
 
+$('#boot-error [data-reload]').onclick = () => location.reload();
+
+function showBootError(msg) {
+  $('#login').hidden = true;
+  $('#app').hidden = true;
+  $('#boot-error [data-msg]').textContent = msg;
+  $('#boot-error').hidden = false;
+}
+
+function showDiscordStatus(c) {
+  const el = $('#discord-down');
+  el.hidden = !c.discordError;
+  el.textContent = c.discordError ? `The bot can't connect to Discord: ${c.discordError}` : '';
+}
+
+// While HQ is the desk: staff are pointed there; admins see that this dashboard is the fallback.
+function showHqDesk(url) {
+  state.hqDesk = url || null;
+  const note = $('#hq-note');
+  note.hidden = !url;
+  if (url) $('a', note).href = url;
+  const bar = $('#hq-banner');
+  bar.hidden = !url || !state.me?.isAdmin;
+  if (url) $('a', bar).href = url;
+}
+
 async function boot() {
-  api('/api/config').then((c) => setBrand(c.brandName)).catch(() => {});
+  api('/api/config').then((c) => { setBrand(c.brandName); showDiscordStatus(c); showHqDesk(c.hqDesk); }).catch(() => {});
   try {
     state.me = await api('/api/me');
-  } catch { return; }
+  } catch (err) {
+    if (err.message !== 'Not logged in' && err.message !== 'HANDLED_ON_HQ') showBootError(err instanceof TypeError ? 'The server is not responding. Is the bot running?' : err.message);
+    return;
+  }
   setBrand(state.me.brandName || state.brand);
   $('#login').hidden = true;
   $('#app').hidden = false;
-  $('#me-avatar').src = state.me.avatar;
+  $('#me-avatar').dataset.name = state.me.name;
+  $('#me-avatar').src = state.me.avatar || initialsAvatar(state.me.name);
   $('#me-name').textContent = state.me.name;
+  $('[data-me-name]').textContent = state.me.name;
+  $('[data-me-role]').textContent = state.me.isAdmin ? 'Admin' : state.me.isStaff ? 'Staff' : 'Member';
   document.body.classList.toggle('staff', state.me.isStaff);
+  showHqDesk(state.hqDesk);
   $$('[data-staff]').forEach((el) => (el.hidden = !state.me.isStaff));
   $('#stats').hidden = !state.me.isStaff;
   $('#settings-link').hidden = !state.me.isAdmin;
@@ -213,6 +266,12 @@ function matchesFilter(t) {
 }
 
 const RANK = { urgent: 0, high: 1, normal: 2, low: 3 };
+// "No reply · 3h": an open ticket nobody on staff has answered yet. Late after the reminder time (or an hour).
+function waitChip(t, long = false) {
+  const ms = Date.now() - t.created_at;
+  const late = ms > (state.remindMs || 3600_000);
+  return `<span class="chip wait${late ? ' late' : ''}" title="Waiting for a first reply since ${esc(new Date(t.created_at).toLocaleString())}">${long ? 'No reply for ' : 'No reply · '}${ago(t.created_at) === 'now' ? '<1m' : ago(t.created_at)}</span>`;
+}
 function compare(a, b) {
   switch (state.sort) {
     case 'oldest': return a.id - b.id;
@@ -228,11 +287,12 @@ function ticketItem(t) {
   badges.push(prioChip(t.priority));
   const tl = typeLabel(t);
   if (tl) badges.push(`<span class="chip">${esc(tl)}</span>`);
+  if (t.status === 'open' && state.me.isStaff && !t.first_response_at) badges.push(waitChip(t));
   if (t.status === 'open' && t.claimed_by_name) badges.push(`<span class="chip claimed">${t.claimed_by === state.me.id ? 'You' : esc(t.claimed_by_name)}</span>`);
   if (t.rating) badges.push(stars(t.rating));
   const cls = [state.current?.id === t.id ? 'active' : '', state.unread.has(t.id) ? 'unread' : '', t.status === 'open' ? `p-${t.priority || 'normal'}` : ''].join(' ');
   return `<li data-id="${t.id}" class="${cls}">
-    <img class="av-img" src="${esc(t.user_avatar || defaultAvatar)}" alt="" loading="lazy">
+    ${av(t.user_avatar, t.user_name)}
     <div class="li-top"><span>${esc(t.user_name)}</span><span class="file-no">#${fileNo(t.id)} · ${ago(t.last_activity || t.created_at)}</span></div>
     <div class="li-subject">${esc(t.subject)}</div>
     <div class="li-bottom">${badges.join('')}<span class="count" title="Messages">${t.message_count} msg</span></div>
@@ -326,6 +386,7 @@ function setView(view) {
   $('#analytics').hidden = view !== 'analytics';
   $('#settings').hidden = view !== 'settings';
   $('#app').classList.toggle('viewing', view !== 'empty');
+  if (view === 'empty') renderHome();
   const nav = view === 'analytics' ? 'analytics' : view === 'settings' ? 'settings' : 'tickets';
   $$('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.nav === nav));
   if (view !== 'ticket') {
@@ -357,7 +418,7 @@ async function openTicket(id) {
   if (switching && state.current) saveDraft();
   state.current = data.ticket;
   state.canHandle = data.canHandle;
-  state.detail = { history: data.history, recent: data.recent, blacklisted: data.blacklisted };
+  state.detail = { history: data.history, recent: data.recent, blacklisted: data.blacklisted, roster: data.roster };
   state.messages = data.messages;
   setView('ticket');
   markRead(id);
@@ -387,6 +448,7 @@ function renderHeader() {
   const meta = [
     `<span class="chip mono ${t.status}">${t.status}</span>`,
     prioChip(t.priority),
+    open && !t.first_response_at ? waitChip(t, true) : '',
     t.claimed_by_name && open ? `<span class="chip claimed">Claimed by ${t.claimed_by === state.me.id ? 'you' : esc(t.claimed_by_name)}</span>` : '',
     `<span>by ${esc(t.user_name)}</span>`,
     `<span title="${esc(new Date(t.created_at).toLocaleString())}">opened ${ago(t.created_at)}${ago(t.created_at) === 'now' ? '' : ' ago'}</span>`,
@@ -433,7 +495,7 @@ function renderInfo() {
   const recent = (state.detail?.recent || []).map((r) => `<li><a href="#/t/${r.id}">#${fileNo(r.id)} · ${esc(r.subject)}</a><span class="chip mono ${r.status}">${r.status}</span></li>`).join('');
   box.innerHTML = `
     <section>
-      <div class="who"><img class="av-img" src="${esc(t.user_avatar || defaultAvatar)}" alt="">
+      <div class="who">${av(t.user_avatar, t.user_name)}
         <div><b>${esc(t.user_name)}</b><span class="file-no">${esc(t.user_id)}</span></div></div>
       <div class="chips" style="margin-top:8px">
         <span class="chip">${h.total || 1} ticket${h.total === 1 ? '' : 's'} total</span>
@@ -442,9 +504,39 @@ function renderInfo() {
         ${state.detail?.blacklisted ? '<span class="chip bad">blacklisted</span>' : ''}
       </div>
     </section>
+    ${rosterSection(state.detail?.roster)}
     <section><h4>File</h4><dl class="kv">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl></section>
     ${answers}
     ${recent ? `<section><h4>Earlier tickets</h4><ul class="recent">${recent}</ul></section>` : ''}`;
+}
+
+// The opener's roster entry (staff only). Omitted when the roster link is off.
+function rosterSection(r) {
+  if (!r) return '';
+  const m = r.member;
+  if (!m) return '<section class="roster-card"><h4>Roster</h4><p class="hint">Not on the roster, or their Discord account is not linked to a roster entry.</p></section>';
+  const rows = [
+    ['Rank', esc(m.rank || '—')],
+    ['Roster', esc(m.roster || '—')],
+    ['Employee №', `<span class="file-no">${esc(m.emp || '—')}</span>`],
+  ];
+  if (m.clearance) rows.push(['Clearance', esc(m.clearance)]);
+  if (m.joined) rows.push(['Joined', esc(m.joined)]);
+  if (m.timezone) rows.push(['Time zone', esc(m.timezone)]);
+  if (m.quota) rows.push(['Quota', esc(m.quota)]);
+  if (m.activity) rows.push(['Activity', esc(m.activity)]);
+  const chips = [
+    m.loa ? `<span class="chip warn" title="${esc(`${m.loa.start} to ${m.loa.end}`)}">On LOA until ${esc(m.loa.end)}</span>` : '',
+    m.strikes ? `<span class="chip bad">${m.strikes} strike${m.strikes === 1 ? '' : 's'}</span>` : '',
+    ...(m.leadership || []).map((x) => `<span class="chip">★ ${esc(x)}</span>`),
+    ...(m.depts || []).map((d) => `<span class="chip" title="${esc(d.dept)}">${esc(d.dept)} · ${esc(d.title)}</span>`),
+    ...(m.tags || []).map((t) => `<span class="chip">${esc(t.tag)}</span>`),
+  ].filter(Boolean).join('');
+  const name = m.roblox || m.discord || m.emp;
+  return `<section class="roster-card"><h4>Roster</h4>
+    <div class="roster-name">${m.url ? `<a href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">${esc(name)} ↗</a>` : esc(name)}</div>
+    ${chips ? `<div class="chips" style="margin:6px 0 8px">${chips}</div>` : ''}
+    <dl class="kv">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl></section>`;
 }
 
 function messageHtml(m, prev) {
@@ -465,7 +557,7 @@ function messageHtml(m, prev) {
   const tag = m.is_note ? '<span class="m-tag">INTERNAL NOTE</span>' : m.is_staff ? '<span class="m-tag">STAFF</span>' : '';
   const cls = ['msg', cont ? 'cont' : '', m.is_note ? 'note' : '', m.deleted ? 'deleted' : ''].filter(Boolean).join(' ');
   return `${html}<div class="${cls}" data-mid="${esc(m.id)}">
-    <img class="av-img" src="${esc(m.author_avatar || defaultAvatar)}" alt="" loading="lazy">
+    ${av(m.author_avatar, m.author_name)}
     <div class="m-body">
       ${cont ? '' : `<div class="m-head"><span class="m-name${m.is_staff ? ' staff' : ''}">${esc(m.author_name)}</span>${tag}<span class="m-time">${fmtTime(m.created_at)}${m.via_web && !m.is_note ? ' · via web' : ''}</span></div>`}
       ${m.content ? `<div class="m-text">${md(m.content)}${m.edited_at ? '<span class="m-edited">(edited)</span>' : ''}${m.deleted ? '<span class="m-edited">(deleted in Discord)</span>' : ''}</div>` : ''}
@@ -692,6 +784,7 @@ $('[data-snip-filter]', snipPop).onkeydown = (e) => {
 snipPop.onclick = (e) => { const b = e.target.closest('[data-snip]'); if (b) insertSnippet(b.dataset.snip); };
 
 // ---------- Keyboard shortcuts ----------
+let gPending = false;
 document.addEventListener('keydown', (e) => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName) || document.activeElement?.isContentEditable;
   if ($('dialog[open]')) return;
@@ -701,10 +794,19 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (typing || e.metaKey || e.ctrlKey || e.altKey) {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#search').focus(); }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); }
     return;
   }
   const k = e.key.toLowerCase();
+  if (e.key === '?') { e.preventDefault(); $('#keys-dlg').showModal(); return; }
+  if (gPending) {
+    gPending = false;
+    if (k === 'h') location.hash = '#/';
+    if (k === 'a' && state.me?.isStaff) location.hash = '#/analytics';
+    if (k === 's' && state.me?.isAdmin) location.hash = '#/settings';
+    return;
+  }
+  if (k === 'g') { gPending = true; setTimeout(() => { gPending = false; }, 1200); return; }
   if (k === '/') { e.preventDefault(); $('#search').focus(); $('#search').select(); }
   if (k === 'j' || k === 'k') {
     if (!state.tickets.length) return;
@@ -766,6 +868,7 @@ async function loadAnalytics() {
   try {
     const p = new URLSearchParams({ days: analytics.days, tz: new Date().getTimezoneOffset() });
     if (analytics.type) p.set('type', analytics.type);
+    $('#a-export').href = `/api/analytics/export.csv?days=${analytics.days}${analytics.type ? `&type=${encodeURIComponent(analytics.type)}` : ''}`;
     d = await api(`/api/analytics?${p}`);
   } catch (e) { body.innerHTML = `<p class="a-empty">${esc(e.message)}</p>`; return; }
   renderAnalytics(d);
@@ -851,7 +954,7 @@ function renderAnalytics(d) {
     <section class="a-block wide">
       <h3>Staff <small>last ${d.days} days</small></h3>
       <table class="tbl"><thead><tr><th>Staff member</th><th class="n">Replies</th><th class="n">Notes</th><th class="n">Claimed</th><th class="n">Closed</th></tr></thead>
-      <tbody>${d.staff.map((s) => `<tr><td><span class="who"><img class="av-img" src="${esc(s.avatar || defaultAvatar)}" alt="">${esc(s.name || s.id)}</span></td>
+      <tbody>${d.staff.map((s) => `<tr><td><span class="who">${av(s.avatar, s.name || s.id)}${esc(s.name || s.id)}</span></td>
         <td class="n">${s.replies}</td><td class="n">${s.notes}</td><td class="n">${s.claimed}</td><td class="n">${s.closed}</td></tr>`).join('') || '<tr><td colspan="5" class="hint">No staff activity yet.</td></tr>'}</tbody></table>
     </section>`;
 }
@@ -871,7 +974,7 @@ document.addEventListener('pointerover', (e) => {
 });
 
 // ---------- Settings (Manage Server only) ----------
-const settings = { meta: null, types: [], panels: [], snippets: [], blacklist: [], editing: null, editingSnippet: null, tab: 'types' };
+const settings = { userNames: {}, meta: null, values: null, types: [], panels: [], snippets: [], blacklist: [], roster: null, editing: null, editingSnippet: null, editingPanel: null, tab: 'general' };
 const STYLE_NAMES = { Primary: 'Blurple', Secondary: 'Grey', Success: 'Green', Danger: 'Red' };
 const roleById = (id) => settings.meta.roles.find((r) => r.id === id);
 const roleColor = (r) => (r && r.color !== '#000000' ? r.color : '#99aab5');
@@ -882,36 +985,164 @@ $('#s-tabs').onclick = (e) => {
   settings.tab = b.dataset.tab;
   $$('#s-tabs button').forEach((x) => x.classList.toggle('on', x === b));
   $$('[data-pane]').forEach((p) => (p.hidden = p.dataset.pane !== settings.tab));
+  if (settings.tab === 'system') renderSystem();
+  if (settings.tab === 'roster') loadRoster().then(renderRoster).catch((err) => toast(err.message));
 };
 
 async function openSettings() {
   setView('settings');
   try {
-    const [meta, t, p, s, b] = await Promise.all([api('/api/admin/meta'), api('/api/admin/types'), api('/api/admin/panels'), api('/api/snippets'), api('/api/admin/blacklist')]);
-    Object.assign(settings, { meta, types: t.types, panels: p.panels, snippets: s.snippets, blacklist: b.entries, editing: null, editingSnippet: null });
+    const [meta, g, t, p, s, b] = await Promise.all([api('/api/admin/meta'), api('/api/admin/settings'), api('/api/admin/types'), api('/api/admin/panels'), api('/api/snippets'), api('/api/admin/blacklist')]);
+    Object.assign(settings, { meta, values: g.values, fields: g.fields, types: t.types, panels: p.panels, snippets: s.snippets, blacklist: b.entries, editing: null, editingSnippet: null, editingPanel: null });
   } catch (e) { toast(e.message); return; }
+  await loadUserNames();
+  await loadRoster().catch(() => {});
   if (!settings.meta.ready) toast('The bot is still connecting to Discord — roles and channels will appear in a moment');
+  renderGeneral();
   renderTypes();
   renderPanels();
   renderSnippets();
   renderBlacklist();
+  renderRoster();
+}
+
+// ---- Pick-or-paste ID fields (roles, categories, channels) ----
+// The field shows "#name · id". On save we take the ID out of it, or match a name exactly; a bare pasted ID always works.
+const PICK = {
+  role: { list: () => settings.meta.roles, pre: '@', dl: 'dl-roles' },
+  category: { list: () => settings.meta.categories, pre: '', dl: 'dl-categories' },
+  channel: { list: () => settings.meta.channels, pre: '#', dl: 'dl-channels' },
+};
+const pickLabel = (kind, id) => {
+  if (!id) return '';
+  const x = PICK[kind].list().find((y) => y.id === id);
+  return x ? `${PICK[kind].pre}${x.name} · ${id}` : id;
+};
+function fillDatalists() {
+  for (const k of Object.keys(PICK)) {
+    const dl = document.getElementById(PICK[k].dl);
+    if (dl) dl.innerHTML = PICK[k].list().map((x) => `<option value="${esc(pickLabel(k, x.id))}"></option>`).join('');
+  }
+}
+// Returns { id } (null when empty) or { error }.
+function pickValue(kind, raw, what) {
+  const v = String(raw || '').trim();
+  if (!v) return { id: null };
+  const m = v.match(/\d{17,20}/);
+  if (m) return { id: m[0] };
+  const name = v.replace(/^[@#]/, '').toLowerCase();
+  const hit = PICK[kind].list().filter((x) => x.name.toLowerCase() === name);
+  if (hit.length === 1) return { id: hit[0].id };
+  return { error: hit.length ? `More than one ${kind} is called “${v}” — paste its ID instead (${what})` : `No ${kind} called “${v}” — pick one from the list or paste its ID (${what})` };
+}
+const pickWarn = (kind, id) => (id && !PICK[kind].list().some((x) => x.id === id) ? ' <span class="chip warn">not found in the server</span>' : '');
+
+// ---- General settings ----
+function renderTodo() {
+  const v = settings.values;
+  const todo = [];
+  if (!settings.types.length) todo.push('Create a ticket type (Ticket types tab).');
+  else if (!settings.types.some((t) => t.enabled)) todo.push('Enable at least one ticket type.');
+  if (!v.staffRoleId && settings.types.some((t) => !t.role_ids.length && !t.user_ids?.length && !t.roster_rule)) todo.push('Some ticket types have no handling roles or people and there is no head staff role, so only admins will see those tickets.');
+  if (!settings.panels.length) todo.push('Create a panel (Panels tab).');
+  $('#setup-todo').innerHTML = todo.length ? `<div class="sheet todo"><b>Still to do</b><ul>${todo.map((x) => `<li>${x}</li>`).join('')}</ul></div>` : '';
+}
+
+function renderGeneral() {
+  const f = $('#general-form');
+  const v = settings.values;
+  fillDatalists();
+  f.elements.staffRoleId.value = pickLabel('role', v.staffRoleId);
+  f.elements.categoryId.value = pickLabel('category', v.categoryId);
+  f.elements.logChannelId.value = pickLabel('channel', v.logChannelId);
+  for (const k of ['maxOpen', 'closeDelaySeconds', 'autoCloseHours', 'autoCloseGraceHours', 'remindAfterMinutes', 'channelNameTemplate', 'brandName', 'embedColor', 'panelTitle', 'panelDescription', 'welcomeMessage', 'defaultQuestion']) {
+    f.elements[k].value = v[k] ?? '';
+  }
+  for (const k of ['dmOnClose', 'dmTranscript', 'ratings']) f.elements[k].checked = !!v[k];
+  namePreview();
+  f.elements.brandName.placeholder = settings.meta.guildName || 'Server name';
+  $('[data-color-pick]', f).value = v.embedColor;
+  f.querySelector('[data-saved]').textContent = '';
+  renderTodo();
+}
+
+// Live preview of the channel name template (same rules as the bot).
+function namePreview() {
+  const f = $('#general-form');
+  const slug = (x) => String(x).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 20);
+  const typeName = settings.types[0]?.name || 'support';
+  const out = (f.elements.channelNameTemplate.value.trim() || '{type}-{number}')
+    .replace(/\{type\}/g, slug(typeName)).replace(/\{number\}/g, '0042').replace(/\{user\}/g, 'alex')
+    .toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/-{2,}/g, '-').replace(/^-|-$/g, '');
+  $('[data-name-preview]', f).textContent = `#${out.slice(0, 100)}`;
+}
+$('#general-form').elements.channelNameTemplate.addEventListener('input', namePreview);
+
+$('#general-form [data-color-pick]').oninput = (e) => { $('#general-form').elements.embedColor.value = e.target.value; };
+$('#general-form').elements.embedColor.oninput = (e) => {
+  const c = e.target.value.trim().replace(/^#?/, '#');
+  if (/^#[0-9a-f]{6}$/i.test(c)) $('#general-form [data-color-pick]').value = c.toLowerCase();
+};
+$('#general-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const F = e.target.elements;
+  const body = {};
+  for (const [k, kind, what] of [['staffRoleId', 'role', 'head staff role'], ['categoryId', 'category', 'default category'], ['logChannelId', 'channel', 'transcript channel']]) {
+    const r = pickValue(kind, F[k].value, what);
+    if (r.error) { toast(r.error); F[k].focus(); return; }
+    body[k] = r.id;
+  }
+  body.brandName = F.brandName.value.trim() || null;
+  for (const k of ['maxOpen', 'closeDelaySeconds', 'autoCloseHours', 'autoCloseGraceHours', 'remindAfterMinutes']) body[k] = Number(F[k].value);
+  for (const k of ['dmOnClose', 'dmTranscript', 'ratings']) body[k] = F[k].checked;
+  body.channelNameTemplate = F.channelNameTemplate.value.trim() || null;
+  for (const k of ['embedColor', 'panelTitle', 'panelDescription', 'defaultQuestion']) body[k] = F[k].value.trim() || null; // empty = default
+  body.welcomeMessage = F.welcomeMessage.value.trim(); // empty = no line
+  const btn = e.target.querySelector('button[type=submit]');
+  btn.disabled = true;
+  try {
+    const r = await api('/api/admin/settings', { method: 'PUT', body: JSON.stringify(body) });
+    settings.values = r.values;
+    setBrand(r.brandName);
+    settings.meta.staffRoleId = r.values.staffRoleId;
+    renderGeneral();
+    renderTypes();
+    e.target.querySelector('[data-saved]').textContent = 'Saved';
+    toast('Settings saved', true);
+  } catch (err) { toast(err.message); }
+  finally { btn.disabled = false; }
+};
+
+// Names for the user IDs set on ticket types (shown on chips).
+async function loadUserNames() {
+  const ids = [...new Set(settings.types.flatMap((t) => t.user_ids || []))].filter((id) => !settings.userNames[id]);
+  for (let i = 0; i < ids.length; i += 25) {
+    const r = await api(`/api/admin/users?ids=${ids.slice(i, i + 25).join(',')}`).catch(() => null);
+    for (const u of r?.users || []) if (u.name) settings.userNames[u.id] = u.name;
+  }
 }
 
 async function reloadTypes() {
   settings.types = (await api('/api/admin/types')).types;
+  await loadUserNames();
   await loadTypes();
   renderTypes();
+  renderTodo();
 }
 
 function rolesChips(t) {
-  const staff = roleById(settings.meta.staffRoleId);
-  const chips = t.role_ids.filter((id) => id !== settings.meta.staffRoleId).map((id) => {
+  const staffId = settings.meta.staffRoleId;
+  const staff = staffId && roleById(staffId);
+  const chips = t.role_ids.filter((id) => id !== staffId).map((id) => {
     const r = roleById(id);
     return r
       ? `<span class="chip"><span class="dot" style="background:${esc(roleColor(r))}"></span>${esc(r.name)}</span>`
       : '<span class="chip warn">deleted role</span>';
   });
-  chips.push(`<span class="chip" title="Head staff role always has access">★ ${esc(staff?.name || 'Head staff')}</span>`);
+  for (const id of t.user_ids || []) chips.push(`<span class="chip" title="Person with access · ${esc(id)}">👤 ${esc(settings.userNames[id] || id)}</span>`);
+  if (t.roster_rule) chips.push(`<span class="chip${settings.roster?.configured ? '' : ' warn'}" title="Roster members who also get these tickets">🎖 ${esc(ruleText(t.roster_rule))}${settings.roster?.configured ? ` · ${t.roster_matches} member${t.roster_matches === 1 ? '' : 's'}` : ' · roster link off'}</span>`);
+  if (staff) chips.push(`<span class="chip" title="Head staff role always has access">★ ${esc(staff.name)}</span>`);
+  else if (!chips.length) chips.push('<span class="chip warn" title="Set roles here or a head staff role under General">admins only</span>');
   return chips.join('');
 }
 
@@ -919,6 +1150,12 @@ function catChip(t) {
   if (!t.category_id) return '<span class="chip">Default category</span>';
   const c = settings.meta.categories.find((x) => x.id === t.category_id);
   return c ? `<span class="chip">▸ ${esc(c.name)}</span>` : '<span class="chip warn">deleted category</span>';
+}
+
+function logChip(t) {
+  if (!t.log_channel_id) return '';
+  const c = settings.meta.channels.find((x) => x.id === t.log_channel_id);
+  return c ? `<span class="chip" title="Transcripts go here">📜 #${esc(c.name)}</span>` : '<span class="chip warn">transcript channel missing</span>';
 }
 
 function typeRow(t, idx) {
@@ -930,7 +1167,7 @@ function typeRow(t, idx) {
         ${t.enabled ? '' : '<span class="chip mono">disabled</span>'}
         ${t.open_count ? `<span class="chip open">${t.open_count} open</span>` : ''}</div>
       ${t.description ? `<div class="row-desc">${esc(t.description)}</div>` : ''}
-      <div class="chips" style="margin-top:4px">${rolesChips(t)}${catChip(t)}<span class="chip">${qn + 1} form field${qn ? 's' : ''}</span></div>
+      <div class="chips" style="margin-top:4px">${rolesChips(t)}${catChip(t)}${logChip(t)}<span class="chip">${qn + 1} form field${qn ? 's' : ''}</span></div>
     </div>
     <div class="row-actions">
       <button class="btn" data-act="up" ${idx === 0 ? 'disabled' : ''} title="Move up" aria-label="Move up">↑</button>
@@ -952,10 +1189,10 @@ function questionRow(qq = {}) {
 }
 
 function editorHtml(t) {
-  const { roles, categories, staffRoleId } = settings.meta;
-  const v = t || { name: '', emoji: '', description: '', role_ids: [], category_id: '', style: 'Primary', enabled: true, questions: null };
-  const staff = roleById(staffRoleId);
-  const qs = v.questions?.length ? v.questions : [{ label: 'Describe your issue', style: 'paragraph', required: true }];
+  const { roles, staffRoleId } = settings.meta;
+  const v = t || { name: '', emoji: '', description: '', role_ids: [], user_ids: [], roster_rule: null, category_id: '', log_channel_id: '', style: 'Primary', enabled: true, questions: null };
+  const staff = staffRoleId && roleById(staffRoleId);
+  const qs = v.questions?.length ? v.questions : [{ label: settings.values?.defaultQuestion || '', style: 'paragraph', required: true }];
   return `<form class="editor form sheet" id="type-form">
     <h3>${t ? `Edit “${esc(t.name)}”` : 'New ticket type'}</h3>
     <div class="grid2">
@@ -966,15 +1203,15 @@ function editorHtml(t) {
       <input name="description" class="field" maxlength="100" value="${esc(v.description || '')}" placeholder="Payments, refunds and invoices"></label>
     <div class="grid2">
       <label>Category for new ticket channels
-        <select name="category_id" class="field"><option value="">Default (from .env)</option>
-          ${categories.map((c) => `<option value="${c.id}" ${c.id === v.category_id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
-        </select></label>
-      <label>Button colour
-        <select name="style" class="field">${Object.entries(STYLE_NAMES).map(([k, n]) => `<option value="${k}" ${k === v.style ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+        <input name="category_id" class="field" list="dl-categories" autocomplete="off" value="${esc(pickLabel('category', v.category_id))}" placeholder="Empty = default (General tab)">${pickWarn('category', v.category_id)}</label>
+      <label>Transcript channel
+        <input name="log_channel_id" class="field" list="dl-channels" autocomplete="off" value="${esc(pickLabel('channel', v.log_channel_id))}" placeholder="Empty = default (General tab)">${pickWarn('channel', v.log_channel_id)}</label>
     </div>
+    <label>Button colour
+      <select name="style" class="field">${Object.entries(STYLE_NAMES).map(([k, n]) => `<option value="${k}" ${k === v.style ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
     <div>
       <p class="hint" style="margin-bottom:6px">Roles that handle this type — they're pinged on new tickets and can see, reply, claim and close them.
-        <b>${esc(staff?.name || 'Head staff')}</b> always has access too.</p>
+        ${staff ? `<b>${esc(staff.name)}</b> (head staff) always has access too.` : 'No head staff role is set (General tab), so if you pick none, only admins can handle this type.'}</p>
       <div class="role-picker">
         <input type="search" placeholder="Filter roles…" data-role-filter>
         <div class="role-list">
@@ -984,6 +1221,17 @@ function editorHtml(t) {
         </div>
       </div>
     </div>
+    <div>
+      <p class="hint" style="margin-bottom:6px">People — specific members who are added to every ticket of this type, pinged when one opens, and can handle it like staff (up to 25).</p>
+      <div class="people" data-people>
+        <div class="chips" data-people-chips></div>
+        <div class="people-search">
+          <input type="search" class="field" data-people-q placeholder="Search a name, or paste a user ID and press Enter" autocomplete="off">
+          <div class="people-results" data-people-results hidden></div>
+        </div>
+      </div>
+    </div>
+    ${rosterRuleHtml(v.roster_rule)}
     <div>
       <p class="hint" style="margin-bottom:6px">Form questions — asked after “Subject” when someone opens this type (up to 4).</p>
       <div class="questions" data-questions>${qs.map(questionRow).join('')}</div>
@@ -996,6 +1244,47 @@ function editorHtml(t) {
       <button class="btn" type="button" data-act="cancel">Cancel</button>
     </div>
   </form>`;
+}
+
+// "Rank 6+ · Management · DMO, CPM · pinged"
+function ruleText(r) {
+  if (!r) return '';
+  const rank = r.minRank != null ? (settings.roster?.options?.ranks.find((x) => x.no === r.minRank)?.name || `Rank ${r.minRank}`) : '';
+  return [rank && `${rank}+`, r.rosters?.join(', '), r.depts?.join(', '), r.ping && 'pinged'].filter(Boolean).join(' · ') || 'Roster';
+}
+
+// Ticket type editor: roster members who also get this type (by rank, roster, department).
+function rosterRuleHtml(rule) {
+  const R = settings.roster;
+  if (!R?.configured) {
+    return `<div><p class="hint" style="margin-bottom:6px">Roster access — open this type up to roster members by rank, roster or department. Connect the roster first (Roster tab).</p>
+      ${rule ? `<p class="hint"><span class="chip warn">Saved rule kept: ${esc(ruleText(rule))}</span></p>` : ''}</div>`;
+  }
+  const r = rule || { minRank: null, rosters: [], depts: [], ping: false };
+  const o = R.options || { ranks: [], rosters: [], depts: [] };
+  const box = (name, val, on) => `<label class="check"><input type="checkbox" name="${name}" value="${esc(val)}" ${on ? 'checked' : ''}> ${esc(val)}</label>`;
+  return `<fieldset class="roster-rule" data-roster-rule>
+    <legend>Roster access</legend>
+    <p class="hint">Roster members who match <b>every</b> condition you set also get this type, like its roles and people: they can see, reply, claim and close its tickets. Leave all empty for none. Members need their Discord account linked on the roster.</p>
+    <div class="grid2">
+      <label>Lowest rank
+        <select name="rr_minRank" class="field"><option value="">Any rank</option>${o.ranks.map((k) => `<option value="${k.no}" ${r.minRank === k.no ? 'selected' : ''}>${esc(k.name)} and above</option>`).join('')}</select></label>
+      <div><span class="hint">Roster</span><div class="rr-boxes">${o.rosters.map((x) => box('rr_roster', x, r.rosters.includes(x))).join('') || '<span class="hint">None synced yet.</span>'}</div></div>
+    </div>
+    <div><span class="hint">Department (any of)</span><div class="rr-boxes">${o.depts.map((x) => box('rr_dept', x, r.depts.includes(x))).join('') || '<span class="hint">No departments synced.</span>'}</div></div>
+    <label class="check"><input type="checkbox" name="rr_ping" ${r.ping ? 'checked' : ''}> Ping them on new tickets (the first 40), like the type's people</label>
+    <p class="hint" data-rr-count></p>
+  </fieldset>`;
+}
+function readRule(form) {
+  if (!form.querySelector('[data-roster-rule]')) return undefined; // link off: keep whatever is saved
+  const F = form.elements;
+  return {
+    minRank: F.rr_minRank.value === '' ? null : Number(F.rr_minRank.value),
+    rosters: [...form.querySelectorAll('input[name=rr_roster]:checked')].map((x) => x.value),
+    depts: [...form.querySelectorAll('input[name=rr_dept]:checked')].map((x) => x.value),
+    ping: F.rr_ping.checked,
+  };
 }
 
 function renderTypes() {
@@ -1030,6 +1319,77 @@ function bindEditor() {
     qBox.lastElementChild?.querySelector('input')?.focus();
   };
   qBox.onclick = (e) => { if (e.target.closest('[data-q-remove]')) { e.target.closest('.question').remove(); updatePreview(); } };
+  // People picker
+  const people = [...(settings.types.find((x) => x.id === settings.editing)?.user_ids || [])];
+  const chipsEl = form.querySelector('[data-people-chips]');
+  const qEl = form.querySelector('[data-people-q]');
+  const resEl = form.querySelector('[data-people-results]');
+  const drawPeople = () => {
+    chipsEl.innerHTML = people.map((id) => `<span class="chip" title="${esc(id)}">👤 ${esc(settings.userNames[id] || id)}
+      <button type="button" class="chip-x" data-person-remove="${esc(id)}" aria-label="Remove">✕</button></span>`).join('')
+      || '<span class="hint">Nobody yet.</span>';
+  };
+  const addPerson = (u) => {
+    if (!u?.id || people.includes(u.id)) return;
+    if (people.length >= 25) { toast('Up to 25 people per type'); return; }
+    if (u.name) settings.userNames[u.id] = u.name;
+    people.push(u.id);
+    drawPeople();
+  };
+  chipsEl.onclick = (e) => {
+    const b = e.target.closest('[data-person-remove]');
+    if (b) { people.splice(people.indexOf(b.dataset.personRemove), 1); drawPeople(); }
+  };
+  let searchTimer = null; let lastResults = [];
+  const search = async () => {
+    const term = qEl.value.trim();
+    if (term.length < 2) { resEl.hidden = true; return; }
+    try {
+      const r = await api(`/api/admin/members?q=${encodeURIComponent(term)}`);
+      if (qEl.value.trim() !== term) return;
+      lastResults = r.members;
+      resEl.innerHTML = r.members.length
+        ? r.members.map((m, i) => `<button type="button" data-pick-person="${i}">${m.avatar ? `<img src="${esc(m.avatar)}" alt="">` : ''}<b>${esc(m.name)}</b>${m.username ? ` <span class="hint">@${esc(m.username)}</span>` : ''}</button>`).join('')
+        : '<div class="hint" style="padding:6px 8px">No members found — try pasting their user ID.</div>';
+      resEl.hidden = false;
+    } catch (err) { toast(err.message); }
+  };
+  qEl.oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(search, 300); };
+  qEl.onkeydown = async (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const id = qEl.value.match(/\d{17,20}/)?.[0];
+    if (id) {
+      const r = await api(`/api/admin/users?ids=${id}`).catch(() => null);
+      addPerson(r?.users?.[0] || { id });
+    } else if (lastResults.length === 1) addPerson(lastResults[0]);
+    else return;
+    qEl.value = ''; resEl.hidden = true;
+  };
+  resEl.onclick = (e) => {
+    const b = e.target.closest('[data-pick-person]');
+    if (!b) return;
+    addPerson(lastResults[Number(b.dataset.pickPerson)]);
+    qEl.value = ''; resEl.hidden = true; qEl.focus();
+  };
+  drawPeople();
+
+  // Roster rule: how many members it matches, as it's edited.
+  const rr = form.querySelector('[data-roster-rule]');
+  if (rr) {
+    const countEl = rr.querySelector('[data-rr-count]');
+    const count = debounce(async () => {
+      try {
+        const out = await post('/api/admin/roster/preview', { rule: readRule(form) });
+        const max = settings.roster.maxRuleUsers;
+        countEl.innerHTML = !out.rule ? 'No roster rule.'
+          : `Matches <b>${out.count}</b> member${out.count === 1 ? '' : 's'} right now.${out.count > max ? ` <span class="chip warn">Only the first ${max} get access — use a Discord role for groups this big</span>` : ''}`;
+      } catch (err) { countEl.textContent = err.message; }
+    }, 250);
+    rr.addEventListener('change', count);
+    count();
+  }
+
   F.name.focus();
   form.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   form.onsubmit = async (e) => {
@@ -1040,12 +1400,21 @@ function bindEditor() {
       style: $('[data-q="style"]', row).value,
       required: $('[data-q="required"]', row).checked,
     })).filter((x) => x.label);
+    // Just the untouched default question → store none, so the type follows the default if it changes later.
+    const dq = settings.values?.defaultQuestion;
+    if (questions.length === 1 && questions[0].label === dq && questions[0].style === 'paragraph' && questions[0].required && !questions[0].placeholder) questions.length = 0;
+    const cat = pickValue('category', F.category_id.value, 'category');
+    const log = pickValue('channel', F.log_channel_id.value, 'transcript channel');
+    const bad = cat.error || log.error;
+    if (bad) { toast(bad); return; }
     const body = {
       name: F.name.value, emoji: F.emoji.value, description: F.description.value,
-      category_id: F.category_id.value || null, style: F.style.value, enabled: F.enabled.checked,
+      category_id: cat.id, log_channel_id: log.id, user_ids: people, style: F.style.value, enabled: F.enabled.checked,
       role_ids: [...form.querySelectorAll('input[name=role]:checked')].map((x) => x.value),
       questions,
     };
+    const rule = readRule(form);
+    if (rule !== undefined) body.roster_rule = rule;
     const editingId = settings.editing;
     try {
       if (editingId === 'new') await post('/api/admin/types', body);
@@ -1081,40 +1450,145 @@ $('[data-pane="types"]').addEventListener('click', async (e) => {
   } catch (err) { toast(err.message); }
 });
 
-function renderPanels() {
-  const { channels } = settings.meta;
-  $('#panels').innerHTML = settings.panels.map((p) => `<li>
-      <div class="row-main"><div class="row-name">#${esc(p.channel_name)}</div><div class="row-desc">${esc(p.title || 'Need help?')}</div></div>
-      <div class="row-actions"><button class="btn danger" data-panel="${esc(p.message_id)}">Delete</button></div></li>`).join('')
-    || '<li class="empty-row">No panels posted yet.</li>';
-  const sel = $('#panel-form').elements.channel_id;
-  sel.innerHTML = '<option value="">Choose a channel…</option>' + channels.map((c) => `<option value="${c.id}">#${esc(c.name)}</option>`).join('');
+// ---- Panels ----
+const typeName = (id) => settings.types.find((t) => t.id === id)?.name;
+
+function panelRow(p) {
+  const names = p.types.map(typeName).filter(Boolean);
+  return `<li data-panel-id="${esc(p.message_id)}">
+    <div class="swatch" style="background:${esc(p.color || settings.values.embedColor)}"></div>
+    <div class="row-main">
+      <div class="row-name">${esc(p.title || settings.values.panelTitle)} <span class="chip mono">#${esc(p.channel_name)}</span></div>
+      <div class="chips" style="margin-top:4px"><span class="chip">${p.mode === 'select' ? '▾ Dropdown' : '▭ Buttons'}</span>
+        ${names.length ? names.map((n) => `<span class="chip">${esc(n)}</span>`).join('') : '<span class="chip warn">no ticket types</span>'}</div>
+    </div>
+    <div class="row-actions"><button class="btn" data-panel-edit>Edit</button><button class="btn danger" data-panel-del>Delete</button></div>
+  </li>`;
 }
 
-$('#panels').onclick = async (e) => {
-  const b = e.target.closest('[data-panel]');
-  if (!b || !confirm('Delete this panel message from Discord?')) return;
-  try {
-    await api(`/api/admin/panels/${b.dataset.panel}`, { method: 'DELETE' });
-    settings.panels = (await api('/api/admin/panels')).panels;
-    renderPanels();
-  } catch (err) { toast(err.message); }
+function panelEditorHtml(p) {
+  const v = p || { channel_id: '', title: '', description: '', mode: 'select', placeholder: '', color: '', footer: '', show_list: false, type_ids: [] };
+  const chosen = new Set(v.type_ids || p?.types || []);
+  return `<form class="editor form sheet" id="panel-form">
+    <h3>${p ? 'Edit panel' : 'New panel'}</h3>
+    <div class="panel-edit">
+      <div class="panel-fields">
+        ${p ? `<p class="hint">Posted in <b>#${esc(p.channel_name)}</b>. To move it, create a new panel there and delete this one.</p>`
+          : `<label>Channel <input name="channel_id" class="field" list="dl-channels" autocomplete="off" required placeholder="Pick a channel or paste its ID"></label>`}
+        <label>Title <input name="title" class="field" maxlength="256" value="${esc(v.title || '')}" placeholder="${esc(settings.values.panelTitle)}"></label>
+        <label>Text <textarea name="description" class="field" rows="6" maxlength="4000" placeholder="${esc(settings.values.panelDescription)}">${esc(v.description || '')}</textarea>
+          <span class="hint">Discord formatting works: <code>**bold**</code>, <code>*italics*</code>, <code>__underline__</code>, new lines.</span></label>
+        <div class="grid2">
+          <label>Style <select name="mode" class="field"><option value="select" ${v.mode === 'select' ? 'selected' : ''}>Dropdown menu</option><option value="buttons" ${v.mode === 'buttons' ? 'selected' : ''}>Buttons</option></select></label>
+          <label data-only-select>Dropdown placeholder <input name="placeholder" class="field" maxlength="150" value="${esc(v.placeholder || '')}" placeholder="Select a ticket type"></label>
+          <label>Side colour <span class="color-pair"><input type="color" data-color-pick value="${esc(v.color || settings.values.embedColor)}" aria-label="Pick colour"><input name="color" class="field" maxlength="7" value="${esc(v.color || '')}" placeholder="${esc(settings.values.embedColor)} (default)"></span></label>
+          <label>Footer <input name="footer" class="field" maxlength="2048" value="${esc(v.footer || '')}" placeholder="Optional"></label>
+        </div>
+        <label class="check"><input type="checkbox" name="show_list" ${v.show_list ? 'checked' : ''}> Also list the ticket types (with descriptions) in the text</label>
+        <div>
+          <p class="hint" style="margin-bottom:6px">Ticket types on this panel — shown in the order of the Ticket types tab. A type's description is shown under it in the dropdown.</p>
+          <div class="role-list type-pick">
+            ${settings.types.map((t) => `<label><input type="checkbox" name="type" value="${t.id}" ${chosen.has(t.id) ? 'checked' : ''}>
+              ${emojiHtml(t.emoji)} ${esc(t.name)}${t.enabled ? '' : ' <span class="chip mono">disabled</span>'}</label>`).join('') || '<div class="hint" style="padding:6px">No ticket types yet — create them in the Ticket types tab first.</div>'}
+          </div>
+        </div>
+      </div>
+      <div class="panel-preview-wrap"><p class="hint">Preview</p><div class="dc-preview" data-panel-preview></div></div>
+    </div>
+    <div class="form-actions">
+      <button class="btn solid" type="submit">${p ? 'Save & update in Discord' : 'Post panel'}</button>
+      <button class="btn" type="button" data-panel-cancel>Cancel</button>
+    </div>
+  </form>`;
+}
+
+function panelBody(form) {
+  const F = form.elements;
+  return {
+    title: F.title.value, description: F.description.value, mode: F.mode.value, placeholder: F.placeholder.value,
+    color: F.color.value.trim() || null, footer: F.footer.value, show_list: F.show_list.checked,
+    type_ids: [...form.querySelectorAll('input[name=type]:checked')].map((x) => Number(x.value)),
+  };
+}
+
+// Rough Discord look so admins see what they'll get.
+function panelPreview(b) {
+  const list = settings.types.filter((t) => t.enabled && b.type_ids.includes(t.id));
+  let text = b.description.trim() || settings.values.panelDescription;
+  if (!list.length) text += '\n\n*Tickets are currently closed.*';
+  else if (b.show_list) text += `\n\n${list.map((t) => `${t.emoji && !t.emoji.startsWith('<') ? `${t.emoji} ` : ''}**${t.name}**${t.description ? ` — ${t.description}` : ''}`).join('\n')}`;
+  const color = /^#?[0-9a-f]{6}$/i.test(b.color || '') ? b.color.replace(/^#?/, '#') : settings.values.embedColor;
+  const comp = !list.length ? '' : b.mode === 'select'
+    ? `<div class="dc-select"><span>${esc(b.placeholder.trim() || 'Select a ticket type')}</span><span>⌄</span></div>
+       <div class="dc-options">${list.map((t) => `<div class="dc-option"><span class="dc-emoji">${emojiHtml(t.emoji)}</span><div><b>${esc(t.name)}</b>${t.description ? `<small>${esc(t.description)}</small>` : ''}</div></div>`).join('')}</div>`
+    : `<div class="dc-buttons">${list.map((t) => `<span class="preview-btn ${esc(t.style)}">${emojiHtml(t.emoji)} ${esc(t.name)}</span>`).join('')}</div>`;
+  return `<div class="dc-embed" style="border-left-color:${esc(color)}">
+      <div class="dc-title">${esc(b.title.trim() || settings.values.panelTitle)}</div>
+      <div class="dc-desc">${md(text)}</div>
+      ${b.footer.trim() ? `<div class="dc-footer">${esc(b.footer.trim())}</div>` : ''}
+    </div>${comp}`;
+}
+
+function renderPanels() {
+  $('#panels-count').textContent = settings.panels.length || '';
+  const ed = settings.editingPanel;
+  $('#panel-editor-slot').innerHTML = ed === 'new' ? panelEditorHtml(null) : '';
+  $('#panels').innerHTML = settings.panels.map((p) => (ed === p.message_id ? `<li>${panelEditorHtml(p)}</li>` : panelRow(p))).join('')
+    || '<li class="empty-row">No panels yet. Create one to start taking tickets.</li>';
+  $('#new-panel').disabled = ed != null;
+  renderTodo();
+  const form = $('#panel-form');
+  if (!form) return;
+  const F = form.elements;
+  const update = () => {
+    $('[data-only-select]', form).hidden = F.mode.value !== 'select';
+    $('[data-panel-preview]', form).innerHTML = panelPreview(panelBody(form));
+  };
+  form.addEventListener('input', update);
+  form.addEventListener('change', update);
+  $('[data-color-pick]', form).oninput = (e) => { F.color.value = e.target.value; update(); };
+  update();
+  form.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const body = panelBody(form);
+    const btn = form.querySelector('button[type=submit]');
+    btn.disabled = true;
+    try {
+      if (ed === 'new') {
+        const ch = pickValue('channel', F.channel_id.value, 'panel channel');
+        if (ch.error || !ch.id) { toast(ch.error || 'Choose a channel'); btn.disabled = false; return; }
+        await post('/api/admin/panels', { ...body, channel_id: ch.id });
+      }
+      else await api(`/api/admin/panels/${ed}`, { method: 'PUT', body: JSON.stringify(body) });
+      settings.editingPanel = null;
+      settings.panels = (await api('/api/admin/panels')).panels;
+      renderPanels();
+      toast(ed === 'new' ? 'Panel posted' : 'Panel updated in Discord', true);
+    } catch (err) { toast(err.message); btn.disabled = false; }
+  };
+}
+
+$('#new-panel').onclick = () => {
+  if (!settings.types.length) { toast('Create a ticket type first (Ticket types tab)'); return; }
+  settings.editingPanel = 'new';
+  renderPanels();
 };
 
-$('#panel-form').onsubmit = async (e) => {
-  e.preventDefault();
-  const f = e.target;
-  const btn = f.querySelector('button');
-  btn.disabled = true;
-  try {
-    await post('/api/admin/panels', { channel_id: f.elements.channel_id.value, title: f.elements.title.value, description: f.elements.description.value });
-    settings.panels = (await api('/api/admin/panels')).panels;
-    renderPanels();
-    f.reset();
-    toast('Panel posted', true);
-  } catch (err) { toast(err.message); }
-  finally { btn.disabled = false; }
-};
+$('[data-pane="panels"]').addEventListener('click', async (e) => {
+  if (e.target.closest('[data-panel-cancel]')) { settings.editingPanel = null; renderPanels(); return; }
+  const li = e.target.closest('li[data-panel-id]');
+  if (!li) return;
+  const id = li.dataset.panelId;
+  if (e.target.closest('[data-panel-edit]')) { settings.editingPanel = id; renderPanels(); return; }
+  if (e.target.closest('[data-panel-del]') && confirm('Delete this panel message from Discord?')) {
+    try {
+      await api(`/api/admin/panels/${id}`, { method: 'DELETE' });
+      settings.panels = (await api('/api/admin/panels')).panels;
+      renderPanels();
+    } catch (err) { toast(err.message); }
+  }
+});
 
 // Saved replies
 function snippetEditor(s) {
@@ -1238,6 +1712,7 @@ function connectEvents() {
     }
     if (ev.type === 'message.updated' && state.current?.id === ev.message.ticket_id) replaceMessage(ev.message);
     if (state.me.isStaff && ev.type !== 'message.created' && ev.type !== 'message.updated') loadStats();
+    if (state.view === 'empty') refreshHome();
   };
 }
 
@@ -1245,3 +1720,362 @@ function connectEvents() {
 setInterval(() => { if (state.tickets.length) renderList(); }, 60_000);
 
 boot();
+
+
+// ---- System: health, backups, audit log ----
+const fmtBytes = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
+const fmtUptime = (sec) => {
+  const d = Math.floor(sec / 86400); const h = Math.floor((sec % 86400) / 3600); const m = Math.floor((sec % 3600) / 60);
+  return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`;
+};
+const AUDIT_LABEL = {
+  'settings.update': 'changed settings', 'type.create': 'created ticket type', 'type.update': 'edited ticket type', 'type.move': 'reordered ticket type',
+  'type.delete': 'deleted ticket type', 'panel.create': 'posted panel', 'panel.update': 'edited panel', 'panel.delete': 'deleted panel',
+  'snippet.create': 'created saved reply', 'snippet.update': 'edited saved reply', 'snippet.delete': 'deleted saved reply',
+  'blacklist.add': 'blocked', 'blacklist.remove': 'unblocked', 'backup.download': 'downloaded a database backup', 'roster.sync': 'synced the roster',
+};
+const TYPE_FIELD_LABEL = {
+  name: 'Name', emoji: 'Emoji', description: 'Description', role_ids: 'Roles', user_ids: 'People', category_id: 'Category',
+  roster_rule: 'Roster access', members: 'Members', error: 'Error', log_channel_id: 'Transcript channel', style: 'Button colour', enabled: 'Enabled', questions: 'Form questions', direction: 'Moved', reason: 'Reason', channel: 'Channel',
+};
+const auditVal = (v) => {
+  if (v === null || v === undefined || v === '') return '—';
+  if (Array.isArray(v)) return v.length ? (typeof v[0] === 'object' ? `${v.length} item${v.length === 1 ? '' : 's'}` : v.join(', ')) : 'none';
+  if (typeof v === 'boolean') return v ? 'on' : 'off';
+  if (typeof v === 'object') return 'minRank' in v ? ruleText(v) : JSON.stringify(v).slice(0, 60);
+  const str = String(v);
+  return str.length > 60 ? `${str.slice(0, 60)}…` : str;
+};
+function auditRow(e) {
+  const changes = e.detail && !Array.isArray(e.detail) ? Object.entries(e.detail) : [];
+  const label = (k) => (e.action === 'settings.update' ? settings.fields?.[k]?.label : TYPE_FIELD_LABEL[k]) || k;
+  const lines = changes.map(([k, v]) => (Array.isArray(v) && v.length === 2
+    ? `<div class="audit-change"><span>${esc(label(k))}:</span> ${esc(auditVal(v[0]))} → <b>${esc(auditVal(v[1]))}</b></div>`
+    : `<div class="audit-change"><span>${esc(label(k))}:</span> ${esc(auditVal(v))}</div>`)).join('');
+  return `<li><div class="row-main">
+      <div><b>${esc(e.actor_name || 'System')}</b> ${esc(AUDIT_LABEL[e.action] || e.action)}${e.target && e.action !== 'settings.update' ? ` <b>${esc(e.target)}</b>` : ''}</div>
+      ${lines}
+    </div><time class="hint" title="${esc(new Date(e.at).toLocaleString())}">${esc(fmtDate(e.at))}</time></li>`;
+}
+let auditOldest = null;
+async function loadAudit(more = false) {
+  const r = await api(`/api/admin/audit${more && auditOldest ? `?before=${auditOldest}` : ''}`);
+  const html = r.entries.map(auditRow).join('');
+  if (more) $('#audit').insertAdjacentHTML('beforeend', html);
+  else $('#audit').innerHTML = html || '<li class="empty-row">No changes recorded yet.</li>';
+  if (r.entries.length) auditOldest = r.entries.at(-1).id;
+  $('#audit-more').hidden = r.entries.length < 50;
+}
+async function renderSystem() {
+  let s;
+  try { s = await api('/api/admin/system'); } catch (e) { toast(e.message); return; }
+  const d = s.discord || {};
+  const tile = (label, value, sub = '', cls = '') => `<div class="sheet sys-tile ${cls}"><span class="hint">${label}</span><b>${value}</b>${sub ? `<span class="hint">${sub}</span>` : ''}</div>`;
+  $('#sys-status').innerHTML = [
+    tile('Discord', d.ready ? 'Connected' : 'Offline', d.ready ? `${esc(d.tag || '')}${d.ping >= 0 ? ` · ${d.ping} ms` : ''}` : esc(d.error || 'Connecting…'), d.ready ? 'ok' : 'bad'),
+    tile('Server', esc(d.guild || '—'), d.members != null ? `${d.members} members` : ''),
+    tile('Tickets', `${s.db.open} open`, `${s.db.tickets} total · ${s.db.messages} messages`),
+    tile('Database', fmtBytes(s.db.size), 'SQLite (WAL)'),
+    tile('Uptime', fmtUptime(s.uptime), `since ${esc(fmtDate(s.startedAt))}`),
+    tile('Version', `v${esc(s.version)}`, `Node ${esc(s.node)}`),
+    rosterTile(s.roster, tile),
+  ].join('');
+  const b = s.backups;
+  $('#sys-backup-hint').innerHTML = b.keep
+    ? `A snapshot is saved once a day to <code>${esc(b.dir)}</code>; the newest ${b.keep} are kept.${b.last.error ? ` <span class="chip warn">Last attempt failed: ${esc(b.last.error)}</span>` : ''} Downloads hold every transcript, so keep them private.`
+    : 'Daily backups are off (<code>BACKUP_KEEP=0</code> in .env). You can still download one here.';
+  $('#sys-backup-list').innerHTML = b.files.length
+    ? b.files.map((f) => `<li><div class="row-main"><code>${esc(f.name)}</code></div><span class="hint">${fmtBytes(f.size)} · ${esc(fmtDate(f.at))}</span></li>`).join('')
+    : `<li class="empty-row">${b.keep ? 'The first backup is written about a minute after the bot starts.' : 'No backups.'}</li>`;
+  await loadAudit().catch((e) => toast(e.message));
+}
+$('#sys-refresh').onclick = () => renderSystem();
+
+// ---------- Settings: Roster ----------
+async function loadRoster() { settings.roster = await api('/api/admin/roster'); }
+const sinceText = (ms) => (ms ? `${dur(Date.now() - ms)} ago` : '');
+function rosterTile(r, tile) {
+  if (!r?.configured) return tile('Roster', 'Not linked', 'Settings → Roster');
+  const sy = r.sync || {};
+  return sy.ok
+    ? tile('Roster', `${r.members} members`, `synced ${esc(sinceText(sy.at))}`, 'ok')
+    : tile('Roster', sy.at ? 'Sync failing' : 'Not synced', esc(sy.error || 'Waiting for the first sync'), 'bad');
+}
+function renderRoster() {
+  const r = settings.roster;
+  if (!r || !settings.values) return;
+  const f = $('#roster-form');
+  f.elements.rosterUrl.value = settings.values.rosterUrl || '';
+  f.elements.rosterCard.checked = !!settings.values.rosterCard;
+  f.elements.rosterStats.checked = !!settings.values.rosterStats;
+  f.elements.hqDesk.checked = settings.values.hqDesk !== false;
+  f.querySelector('[data-saved]').textContent = '';
+  const tile = (label, value, sub = '', cls = '') => `<div class="sheet sys-tile ${cls}"><span class="hint">${label}</span><b>${value}</b>${sub ? `<span class="hint">${sub}</span>` : ''}</div>`;
+  const sy = r.sync || {};
+  const st = r.stats || {};
+  $('#roster-status').innerHTML = [
+    rosterTile(r, tile),
+    r.configured ? tile('Last sync', sy.at ? esc(fmtDate(sy.at)) : '—', sy.site?.title ? esc(sy.site.title) : (sy.ms ? `${sy.ms} ms` : '')) : '',
+    r.configured ? (st.off ? tile('Stats to roster', 'Off') : st.ok ? tile('Stats to roster', `${st.sent} staff`, `sent ${esc(sinceText(st.at))}${st.unmatched ? ` · ${st.unmatched} not on the roster` : ''}`, 'ok')
+      : tile('Stats to roster', st.at ? 'Failing' : 'Not sent yet', esc(st.error || 'Sent every 15 minutes'), st.error ? 'bad' : '')) : '',
+  ].join('');
+  const steps = [];
+  if (!r.secretSet) steps.push('Add <code>ROSTER_SECRET=</code> to <code>/srv/ticket-bot/.env</code> with a long random value (<code>openssl rand -hex 32</code>), then <code>sudo systemctl restart ticket-bot</code>.');
+  else if (!r.secretOk) steps.push('<code>ROSTER_SECRET</code> in .env is too short: use at least 32 characters.');
+  steps.push(`On the roster (Cloudflare → Pages → your roster → Settings → Variables and Secrets) add a <b>Secret</b> called <code>TICKETS_SECRET</code> with the same value, then redeploy the roster.`);
+  if (!r.url) steps.push('Enter the roster address below and save.');
+  $('#roster-setup').innerHTML = r.configured && sy.ok ? ''
+    : `<div class="sheet todo"><b>${r.configured ? 'Not connected yet' : 'To connect the roster'}</b><ol>${steps.map((x) => `<li>${x}</li>`).join('')}</ol></div>`;
+  $('#roster-sync').disabled = !r.configured;
+  const o = r.options || {};
+  $('#roster-dir').innerHTML = r.configured && r.members ? `<div class="sheet roster-dir"><h3>Synced from the roster</h3>
+    <dl class="kv">
+      <dt>Members with a linked Discord account</dt><dd>${r.members}</dd>
+      <dt>Rosters</dt><dd>${esc((o.rosters || []).join(', ') || '—')}</dd>
+      <dt>Departments</dt><dd>${esc((o.depts || []).join(', ') || '—')}</dd>
+      <dt>Ranks</dt><dd>${esc((o.ranks || []).map((k) => k.name).join(', ') || '—')}</dd>
+    </dl><p class="hint">Use these in <b>Ticket types → Roster access</b>. The bot copies the roster every 5 minutes and keeps the last copy if the roster is down.</p></div>` : '';
+}
+$('#roster-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const F = e.target.elements;
+  const btn = e.target.querySelector('button[type=submit]');
+  btn.disabled = true;
+  try {
+    const out = await api('/api/admin/settings', { method: 'PUT', body: JSON.stringify({ rosterUrl: F.rosterUrl.value.trim().replace(/\/+$/, '') || null, rosterCard: F.rosterCard.checked, rosterStats: F.rosterStats.checked, hqDesk: F.hqDesk.checked }) });
+    settings.values = out.values;
+    await new Promise((ok) => setTimeout(ok, 1500)); // the bot syncs straight after a change
+    await loadRoster();
+    renderRoster();
+    renderTypes();
+    e.target.querySelector('[data-saved]').textContent = 'Saved';
+    toast('Roster settings saved', true);
+  } catch (err) { toast(err.message); }
+  finally { btn.disabled = false; }
+};
+$('#roster-sync').onclick = async (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  try {
+    const out = await post('/api/admin/roster/sync', {});
+    settings.roster = out;
+    renderRoster();
+    renderTypes();
+    toast(out.result?.ok ? `Synced ${out.result.count} members` : `Sync failed: ${out.result?.error || 'unknown error'}`, !!out.result?.ok);
+  } catch (err) { toast(err.message); }
+  finally { btn.disabled = !settings.roster?.configured; }
+};
+$('#audit-more').onclick = () => loadAudit(true).catch((e) => toast(e.message));
+
+
+// ---------- Account menu ----------
+const acctPop = $('#acct-pop');
+$('#acct-btn').onclick = (e) => {
+  e.stopPropagation();
+  acctPop.hidden = !acctPop.hidden;
+  $('#acct-btn').setAttribute('aria-expanded', String(!acctPop.hidden));
+};
+document.addEventListener('click', (e) => {
+  if (!acctPop.hidden && !e.target.closest('#acct-pop, #acct-btn')) { acctPop.hidden = true; $('#acct-btn').setAttribute('aria-expanded', 'false'); }
+});
+$('[data-open-keys]').onclick = () => { acctPop.hidden = true; $('#keys-dlg').showModal(); };
+if (/Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)) $$('kbd[data-mod]').forEach((k) => (k.textContent = '⌘ K'));
+
+// ---------- Overview (home) ----------
+const greeting = () => { const h = new Date().getHours(); return h < 5 ? 'Working late' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening'; };
+const refreshHome = debounce(() => { if (state.view === 'empty') renderHome(); }, 1500);
+
+function homeRow(t) {
+  const badges = [prioChip(t.priority), !t.first_response_at ? waitChip(t) : '', t.claimed_by_name ? `<span class="chip claimed">${t.claimed_by === state.me.id ? 'You' : esc(t.claimed_by_name)}</span>` : '<span class="chip">Unclaimed</span>'];
+  return `<li><a href="#/t/${t.id}">${av(t.user_avatar, t.user_name)}
+    <div class="hr-main"><div class="hr-subject">${esc(t.subject)}</div>
+      <div class="hr-meta"><span class="file-no">#${fileNo(t.id)}</span> · ${esc(t.user_name)}${typeLabel(t) ? ` · ${esc(typeLabel(t))}` : ''}</div></div>
+    <div class="chips hr-chips">${badges.filter(Boolean).join('')}</div></a></li>`;
+}
+
+async function renderHome() {
+  const box = $('#home');
+  if (!state.me) return;
+  if (!state.me.isStaff) {
+    const open = state.tickets.filter((t) => t.status === 'open').length;
+    box.innerHTML = `<div class="home-user">
+      <img class="seal-mark" src="/assets/img/seal.png" alt="" width="104" height="104">
+      <p class="dateline">${esc(state.brand)}</p>
+      <h1 class="page-title">Your tickets</h1>
+      <p class="lead-note">${open ? `You have <b>${open}</b> open ticket${open === 1 ? '' : 's'}. Pick one from the list to read the conversation.` : 'You have no open tickets right now.'}
+        To open a new one, use a ticket panel in the Discord server; it shows up here straight away, with the full conversation and transcript.</p>
+    </div>`;
+    return;
+  }
+  if (!box.dataset.loaded) box.innerHTML = '<div class="home-loading"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>';
+  let d;
+  try { d = await api('/api/overview'); } catch (e) { box.innerHTML = `<p class="a-empty">${esc(e.message)}</p>`; return; }
+  box.dataset.loaded = '1';
+  state.remindMs = d.remindAfterMinutes ? d.remindAfterMinutes * 60_000 : null;
+  const k = d.kpi;
+  const summary = [
+    `<b>${k.open}</b> open`,
+    k.unanswered ? `<b>${k.unanswered}</b> waiting for a first reply` : 'every open ticket has a reply',
+    k.oldestWaiting ? `the oldest has waited <b>${dur(Date.now() - k.oldestWaiting)}</b>` : '',
+  ].filter(Boolean).join(' · ');
+  const tile = (label, value, sub = '', cls = '') => `<div class="${cls}"><dt>${label}</dt><dd>${value}</dd>${sub ? `<span class="hint">${sub}</span>` : ''}</div>`;
+  const days = d.trend.map((v, i) => {
+    const date = new Date(Date.now() - (13 - i) * 864e5);
+    return { v, hi: i === 13, label: date.toLocaleDateString([], { day: 'numeric', month: 'short' }), tipText: `${date.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })}\n${v} opened` };
+  });
+  const maxLoad = Math.max(1, ...d.workload.map((w) => w.n));
+  box.innerHTML = `
+    <header class="home-head">
+      <div>
+        <p class="dateline">${esc(new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' }))} · ${esc(state.brand)}</p>
+        <h1 class="page-title">${greeting()}, ${esc(state.me.name)}</h1>
+        <p class="home-sum">${summary}</p>
+      </div>
+      <div class="home-actions">
+        <a class="btn" href="#" data-home-filter="unclaimed">Unclaimed queue</a>
+        <a class="btn solid" href="#" data-home-filter="mine">My tickets${k.mine ? ` <span class="pill">${k.mine}</span>` : ''}</a>
+      </div>
+    </header>
+    <dl class="record home-kpi">
+      ${tile('Open', k.open)}
+      ${tile('Unanswered', k.unanswered, '', k.unanswered ? 'hot' : '')}
+      ${tile('Unclaimed', k.unclaimed)}
+      ${tile('Opened today', k.openedToday)}
+      ${tile('Closed today', k.closedToday)}
+      ${tile('First response', dur(k.frt7d), 'average, 7 days')}
+      ${tile('Rating', k.rating7d ? `${Number(k.rating7d).toFixed(1)}<small>/ 5</small>` : '—', '7 days')}
+    </dl>
+    <div class="home-grid">
+      <section class="home-sec span2">
+        <div class="block-h"><h2>Needs attention</h2><span class="hint">Urgent and high first, then the longest without a reply</span></div>
+        ${d.attention.length ? `<ul class="home-list">${d.attention.map(homeRow).join('')}</ul>` : '<p class="home-empty">Nothing needs attention. Every open ticket has a reply and nothing is urgent.</p>'}
+      </section>
+      <section class="home-sec">
+        <div class="block-h"><h2>Opened</h2><span class="hint">last 14 days · ${d.trend.reduce((a, b) => a + b, 0)} total</span></div>
+        ${pulse(days, { short: true })}
+      </section>
+      <section class="home-sec span2">
+        <div class="block-h"><h2>My queue</h2><span class="hint">${k.mine} claimed by you</span></div>
+        ${d.mine.length ? `<ul class="home-list">${d.mine.map(homeRow).join('')}</ul>` : '<p class="home-empty">You haven\'t claimed any open tickets. Pick one from <a href="#" data-home-filter="unclaimed">the unclaimed queue</a>.</p>'}
+      </section>
+      <section class="home-sec">
+        <div class="block-h"><h2>Team workload</h2><span class="hint">open tickets claimed</span></div>
+        ${d.workload.length ? `<ul class="load">${d.workload.map((w) => `<li><span class="load-name">${esc(w.name || w.id)}${w.id === state.me.id ? ' <span class="hint">(you)</span>' : ''}</span>
+          <span class="load-bar"><i style="width:${Math.round((w.n / maxLoad) * 100)}%"></i></span><b class="tnum">${w.n}</b></li>`).join('')}</ul>` : '<p class="home-empty">No open tickets are claimed.</p>'}
+      </section>
+      <section class="home-sec span3">
+        <div class="block-h"><h2>Recent activity</h2><span class="hint">latest messages in your tickets</span></div>
+        ${d.activity.length ? `<ul class="feed">${d.activity.map((a) => `<li><a href="#/t/${a.ticket_id}">${av(a.author_avatar, a.author_name)}
+          <div class="feed-main"><div><b>${esc(a.author_name)}</b>${a.is_staff ? ' <span class="m-tag">STAFF</span>' : ''} <span class="hint">in</span> <span class="file-no">#${fileNo(a.ticket_id)}</span> ${esc(a.subject)}</div>
+          <div class="feed-text">${esc(a.content.replace(/\s+/g, ' '))}</div></div>
+          <time class="m-time" title="${esc(new Date(a.created_at).toLocaleString())}">${ago(a.created_at)}</time></a></li>`).join('')}</ul>` : '<p class="home-empty">No messages yet.</p>'}
+      </section>
+    </div>`;
+}
+$('#home').addEventListener('click', (e) => {
+  const f = e.target.closest('[data-home-filter]');
+  if (!f) return;
+  e.preventDefault();
+  $(`#tabs button[data-status="${f.dataset.homeFilter}"]`)?.click();
+  $('#list').scrollTop = 0;
+});
+
+// ---------- Command palette ----------
+const cmdk = $('#cmdk');
+const cmdQ = $('#cmdk-q');
+let cmdItems = [];
+let cmdSel = 0;
+let cmdSeq = 0;
+
+function paletteActions() {
+  const go = (hash, tab) => () => {
+    location.hash = hash;
+    if (tab) setTimeout(() => $(`#s-tabs [data-tab="${tab}"]`)?.click(), 250);
+  };
+  const filter = (status) => () => { location.hash = '#/'; $(`#tabs button[data-status="${status}"]`)?.click(); };
+  const a = [{ group: 'Go to', label: state.me?.isStaff ? 'Overview' : 'My tickets', hint: 'G H', run: go('#/') }];
+  if (state.me?.isStaff) {
+    a.push({ group: 'Go to', label: 'Analytics', hint: 'G A', run: go('#/analytics') });
+    a.push({ group: 'Queue', label: 'Show unclaimed tickets', run: filter('unclaimed') });
+    a.push({ group: 'Queue', label: 'Show tickets claimed by me', run: filter('mine') });
+  }
+  a.push({ group: 'Queue', label: 'Show open tickets', run: filter('open') });
+  a.push({ group: 'Queue', label: 'Show closed tickets', run: filter('closed') });
+  if (state.me?.isAdmin) {
+    for (const [tab, label] of [['general', 'General settings'], ['types', 'Ticket types'], ['panels', 'Panels'], ['snippets', 'Saved replies'], ['blacklist', 'Blacklist'], ['system', 'System, backups and audit log']]) {
+      a.push({ group: 'Settings', label, run: go('#/settings', tab) });
+    }
+  }
+  if (state.me?.isStaff) a.push({ group: 'Actions', label: 'Export tickets as CSV (last 30 days)', run: () => { location.href = '/api/analytics/export.csv?days=30'; } });
+  for (const t of ['light', 'dark', 'auto']) a.push({ group: 'Actions', label: `Theme: ${t[0].toUpperCase()}${t.slice(1)}`, run: () => applyTheme(t) });
+  a.push({ group: 'Actions', label: 'Keyboard shortcuts', hint: '?', run: () => $('#keys-dlg').showModal() });
+  a.push({ group: 'Actions', label: 'Sign out', run: () => $('#logout').click() });
+  return a;
+}
+
+function renderPalette() {
+  let last = '';
+  $('#cmdk-list').innerHTML = cmdItems.length ? cmdItems.map((it, i) => {
+    const head = it.group !== last ? `<li class="cmdk-group" role="presentation">${esc(it.group)}</li>` : '';
+    last = it.group;
+    return `${head}<li role="option" id="cmd-${i}" class="cmdk-item${i === cmdSel ? ' on' : ''}" data-i="${i}" aria-selected="${i === cmdSel}">
+      ${it.avatar !== undefined ? av(it.avatar, it.name) : ''}<span class="cmdk-label">${it.html || esc(it.label)}</span>${it.hint ? `<kbd>${esc(it.hint)}</kbd>` : ''}</li>`;
+  }).join('') : '<li class="cmdk-none">No matches</li>';
+  cmdQ.setAttribute('aria-activedescendant', cmdItems.length ? `cmd-${cmdSel}` : '');
+  $(`#cmd-${cmdSel}`)?.scrollIntoView({ block: 'nearest' });
+}
+
+async function updatePalette() {
+  const seq = ++cmdSeq;
+  const text = cmdQ.value.trim();
+  const low = text.toLowerCase();
+  const actions = paletteActions().filter((a) => !low || a.label.toLowerCase().includes(low) || a.group.toLowerCase().includes(low));
+  const items = [];
+  const num = /^#?(\d{1,7})$/.exec(text);
+  if (num) items.push({ group: 'Tickets', label: `Open ticket #${fileNo(num[1])}`, run: () => { location.hash = `#/t/${Number(num[1])}`; } });
+  cmdItems = [...items, ...actions];
+  cmdSel = 0;
+  renderPalette();
+  if (text.length < 2) return;
+  try {
+    const { tickets } = await api(`/api/tickets?${new URLSearchParams({ status: 'all', q: text, limit: 6, sort: 'activity' })}`);
+    if (seq !== cmdSeq) return;
+    const found = tickets.filter((t) => !num || t.id !== Number(num[1])).map((t) => ({
+      group: 'Tickets', avatar: t.user_avatar || '', name: t.user_name,
+      html: `<span class="file-no">#${fileNo(t.id)}</span> ${esc(t.subject)} <span class="hint">· ${esc(t.user_name)}${t.status === 'closed' ? ' · closed' : ''}</span>`,
+      label: t.subject, run: () => { location.hash = `#/t/${t.id}`; },
+    }));
+    cmdItems = [...items, ...found, ...actions];
+    renderPalette();
+  } catch { /* keep the actions */ }
+}
+
+function openPalette() {
+  if (cmdk.open) return;
+  cmdQ.value = '';
+  cmdk.showModal();
+  updatePalette();
+  cmdQ.focus();
+}
+function runPalette(i) {
+  const it = cmdItems[i];
+  if (!it) return;
+  cmdk.close();
+  it.run();
+}
+$('#cmdk-open').onclick = openPalette;
+cmdQ.addEventListener('input', debounce(updatePalette, 120));
+cmdQ.addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (!cmdItems.length) return;
+    cmdSel = (cmdSel + (e.key === 'ArrowDown' ? 1 : -1) + cmdItems.length) % cmdItems.length;
+    renderPalette();
+  } else if (e.key === 'Enter') { e.preventDefault(); runPalette(cmdSel); }
+});
+$('#cmdk-list').addEventListener('click', (e) => { const li = e.target.closest('[data-i]'); if (li) runPalette(Number(li.dataset.i)); });
+$('#cmdk-list').addEventListener('mousemove', (e) => {
+  const li = e.target.closest('[data-i]');
+  if (li && Number(li.dataset.i) !== cmdSel) { cmdSel = Number(li.dataset.i); $$('.cmdk-item', cmdk).forEach((x) => x.classList.toggle('on', x === li)); }
+});
+cmdk.addEventListener('click', (e) => { if (e.target === cmdk) cmdk.close(); }); // click on the backdrop

@@ -68,7 +68,7 @@ CREATE TABLE IF NOT EXISTS panels (
   description TEXT
 );
 
--- Saved replies staff can insert from the dashboard or send with /snippet.
+-- Saved replies staff can insert from the dashboard or send with the Saved reply button in a ticket.
 CREATE TABLE IF NOT EXISTS snippets (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
   name        TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -103,6 +103,7 @@ addColumns('tickets', {
   rated_at: 'INTEGER',
   stale_warned_at: 'INTEGER',
   answers: 'TEXT', // JSON [{q, a}] from the opening form
+  reminded_at: 'INTEGER', // when the team was reminded about this unanswered ticket
 });
 addColumns('messages', {
   is_note: 'INTEGER NOT NULL DEFAULT 0', // internal staff note: dashboard only, never sent to Discord
@@ -111,6 +112,19 @@ addColumns('messages', {
 });
 addColumns('ticket_types', {
   questions: 'TEXT', // JSON [{label, style, required, placeholder}] — extra form fields
+  user_ids: "TEXT NOT NULL DEFAULT '[]'", // JSON [userId…]: specific people who get these tickets (besides roles)
+  log_channel_id: 'TEXT',                 // transcripts of this type go here (else the default log channel)
+  roster_rule: 'TEXT',                    // JSON {minRank, rosters, depts, ping}: roster members who also get these tickets (src/roster.js)
+});
+// Panels: each has its own look and its own set of ticket types.
+addColumns('panels', {
+  mode: "TEXT NOT NULL DEFAULT 'buttons'", // 'select' (dropdown) or 'buttons'
+  type_ids: 'TEXT',                          // JSON [typeId…] in display order; NULL = every enabled type (old panels)
+  placeholder: 'TEXT',                       // dropdown placeholder
+  color: 'TEXT',                             // '#rrggbb'; NULL = embed colour setting
+  footer: 'TEXT',
+  show_list: 'INTEGER NOT NULL DEFAULT 1',   // append "emoji Name — description" lines to the text
+  created_at: 'INTEGER',
 });
 db.exec(`
 CREATE INDEX IF NOT EXISTS idx_tickets_type    ON tickets (guild_id, type_id, id DESC);
@@ -118,12 +132,6 @@ CREATE INDEX IF NOT EXISTS idx_tickets_created ON tickets (guild_id, created_at)
 CREATE INDEX IF NOT EXISTS idx_tickets_closed  ON tickets (guild_id, closed_at);
 CREATE INDEX IF NOT EXISTS idx_messages_author ON messages (author_id, created_at);
 `);
-
-// Seed one type on first run so the panel works out of the box.
-if (db.prepare('SELECT COUNT(*) AS n FROM ticket_types').get().n === 0) {
-  db.prepare(`INSERT INTO ticket_types (name, emoji, description, role_ids) VALUES (?, ?, ?, ?)`)
-    .run('General Support', '🎫', 'Questions and general help', JSON.stringify([cfg.staffRoleId]));
-}
 
 const PRIORITIES = ['low', 'normal', 'high', 'urgent'];
 
@@ -148,6 +156,10 @@ const q = {
   setType: db.prepare(`UPDATE tickets SET type_id = @type_id, type_name = @type_name WHERE id = @id AND status = 'open'`),
   setFirstResponse: db.prepare(`UPDATE tickets SET first_response_at = ? WHERE id = ? AND first_response_at IS NULL`),
   setStaleWarned: db.prepare(`UPDATE tickets SET stale_warned_at = ? WHERE id = ?`),
+  remindCandidates: db.prepare(`
+    SELECT * FROM tickets WHERE guild_id = ? AND status = 'open' AND first_response_at IS NULL AND claimed_by IS NULL
+      AND reminded_at IS NULL AND created_at < ?`),
+  setReminded: db.prepare(`UPDATE tickets SET reminded_at = ? WHERE id = ?`),
   staleCandidates: db.prepare(`SELECT * FROM tickets WHERE guild_id = ? AND status = 'open' AND last_activity < ?`),
   rate: db.prepare(`UPDATE tickets SET rating = ?, rated_at = ? WHERE id = ? AND user_id = ? AND status = 'closed' AND rating IS NULL`),
   close: db.prepare(`
@@ -171,18 +183,24 @@ const q = {
   // types
   listTypes: db.prepare(`SELECT * FROM ticket_types ORDER BY position, id`),
   insertType: db.prepare(`
-    INSERT INTO ticket_types (name, emoji, description, role_ids, category_id, style, enabled, questions, position)
-    VALUES (@name, @emoji, @description, @role_ids, @category_id, @style, @enabled, @questions,
+    INSERT INTO ticket_types (name, emoji, description, role_ids, user_ids, roster_rule, category_id, log_channel_id, style, enabled, questions, position)
+    VALUES (@name, @emoji, @description, @role_ids, @user_ids, @roster_rule, @category_id, @log_channel_id, @style, @enabled, @questions,
             (SELECT COALESCE(MAX(position), 0) + 1 FROM ticket_types))`),
   updateType: db.prepare(`
-    UPDATE ticket_types SET name = @name, emoji = @emoji, description = @description, role_ids = @role_ids,
-      category_id = @category_id, style = @style, enabled = @enabled, questions = @questions WHERE id = @id`),
+    UPDATE ticket_types SET name = @name, emoji = @emoji, description = @description, role_ids = @role_ids, user_ids = @user_ids, roster_rule = @roster_rule,
+      category_id = @category_id, log_channel_id = @log_channel_id, style = @style, enabled = @enabled, questions = @questions WHERE id = @id`),
   setTypePosition: db.prepare(`UPDATE ticket_types SET position = ? WHERE id = ?`),
   deleteType: db.prepare(`DELETE FROM ticket_types WHERE id = ?`),
 
   // panels
-  listPanels: db.prepare(`SELECT * FROM panels`),
-  insertPanel: db.prepare(`INSERT INTO panels (message_id, channel_id, title, description) VALUES (@message_id, @channel_id, @title, @description)`),
+  listPanels: db.prepare(`SELECT * FROM panels ORDER BY created_at, rowid`),
+  getPanel: db.prepare(`SELECT * FROM panels WHERE message_id = ?`),
+  insertPanel: db.prepare(`
+    INSERT INTO panels (message_id, channel_id, title, description, mode, type_ids, placeholder, color, footer, show_list, created_at)
+    VALUES (@message_id, @channel_id, @title, @description, @mode, @type_ids, @placeholder, @color, @footer, @show_list, @created_at)`),
+  updatePanel: db.prepare(`
+    UPDATE panels SET title = @title, description = @description, mode = @mode, type_ids = @type_ids, placeholder = @placeholder,
+      color = @color, footer = @footer, show_list = @show_list WHERE message_id = @message_id`),
   deletePanel: db.prepare(`DELETE FROM panels WHERE message_id = ?`),
 
   // snippets
@@ -217,10 +235,13 @@ let typesCache = null;
 function parseQuestions(s) {
   try { const v = JSON.parse(s || 'null'); return Array.isArray(v) ? v : null; } catch { return null; }
 }
+function parseRule(s) {
+  try { const v = JSON.parse(s || 'null'); return v && typeof v === 'object' ? { minRank: null, rosters: [], depts: [], ping: false, ...v } : null; } catch { return null; }
+}
 function getTypes() {
   if (!typesCache) {
     typesCache = q.listTypes.all().map((t) => ({
-      ...t, role_ids: JSON.parse(t.role_ids || '[]'), enabled: !!t.enabled, questions: parseQuestions(t.questions),
+      ...t, role_ids: JSON.parse(t.role_ids || '[]'), user_ids: JSON.parse(t.user_ids || '[]'), roster_rule: parseRule(t.roster_rule), enabled: !!t.enabled, questions: parseQuestions(t.questions),
     }));
   }
   return typesCache;
