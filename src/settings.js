@@ -32,6 +32,7 @@ const DEFS = {
   rosterUrl:          { type: 'text', max: 200, default: null, label: 'Roster address', help: 'e.g. https://your-roster.pages.dev. Needs ROSTER_SECRET in .env (the same value as TICKETS_SECRET on the roster). Empty = off.',
     check: (v) => (/^https:\/\/[a-z0-9.-]+(:\d+)?(\/[\w./-]*)?$/i.test(v) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(v) ? null : 'must be an https:// address') },
   rosterCard:         { type: 'bool', default: true, label: 'Post the opener\'s roster card in new tickets', help: 'Rank, roster, departments and LOA. The opener sees it too, so strikes and quota only show on the dashboard.' },
+  hqDesk:             { type: 'bool', default: true, label: 'Handle tickets on HQ', help: 'While the roster is linked, staff use the Tickets desks on HQ, and this dashboard and its Discord links send them there.' },
   rosterStats:        { type: 'bool', default: true, label: 'Send staff ticket stats to the roster', help: 'Shown on each member\'s roster profile (Tickets tab). Updated every 15 minutes.' },
   defaultQuestion:    { type: 'text', max: 45, default: 'Describe your issue', label: 'Form question for types without their own questions' },
 };

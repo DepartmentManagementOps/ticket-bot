@@ -5,6 +5,7 @@
 // - Type staff: has one of a ticket type's roles, is one of its named people, or matches its roster rule (rank,
 //   roster or department on the DMO Roster, see src/roster.js). Handles tickets of that type only.
 // - Everyone else: sees only their own tickets (read-only transcripts on the dashboard).
+// An HQ office desk narrows this to the ticket types given to that office (access.only, a Set of type IDs; src/hq.js).
 const settings = require('./settings');
 const { getTypes, getType } = require('./db');
 const roster = require('./roster');
@@ -24,6 +25,7 @@ const handles = (access, type) => type.role_ids.some((r) => access.roleIds.inclu
 
 // Ticket type ids this access may handle, or null meaning "all".
 function typeIds(access) {
+  if (access.only) return [...access.only];
   if (access.all) return null;
   return getTypes().filter((t) => handles(access, t)).map((t) => t.id);
 }
@@ -31,6 +33,7 @@ function typeIds(access) {
 const isStaff = (access) => access.all || typeIds(access).length > 0;
 
 function canHandle(access, ticket) {
+  if (access.only) return access.only.has(Number(ticket.type_id));
   if (access.all) return true;
   const type = getType(ticket.type_id);
   return !!type && handles(access, type);

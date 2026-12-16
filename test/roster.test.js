@@ -82,7 +82,7 @@ test('roster rules: every condition set must hold', () => {
 test('a ticket type with a roster rule lets matching members handle it', () => {
   const { type, error } = types.createType({ name: 'Roster desk', role_ids: [], roster_rule: { minRank: 5, rosters: [], depts: ['DMO'], ping: true } });
   assert.equal(error, undefined);
-  assert.deepEqual(getType(type.id).roster_rule, { minRank: 5, rosters: [], depts: ['DMO'], ping: true });
+  assert.deepEqual(getType(type.id).roster_rule, { minRank: 5, rosters: [], depts: ['DMO'], offices: [], ping: true });
   const acc = (id) => ({ admin: false, all: false, roleIds: [], userId: id });
   assert.ok(access.typeIds(acc(LEAD)).includes(type.id));
   assert.ok(!access.typeIds(acc(WORKER)).includes(type.id));

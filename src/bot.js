@@ -42,7 +42,8 @@ function channelName(type, id, userName) {
     .toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/-{2,}/g, '-').replace(/^-|-$/g, '');
   return name.slice(0, 100) || `ticket-${id}`;
 }
-const transcriptUrl = (id) => `${cfg.baseUrl}/#/t/${id}`;
+// The ticket on the desk: HQ's while it is the desk (src/hq.js), else this dashboard's.
+const transcriptUrl = (id) => require('./hq').deskUrl(id);
 const displayName = (u) => u.globalName || u.username;
 const guild = () => client.guilds.cache.get(cfg.guildId);
 // Brand shown on embeds, transcripts and the dashboard: the setting, else the server's name.

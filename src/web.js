@@ -14,6 +14,7 @@ const { renderTranscript } = require('./transcript');
 const audit = require('./audit');
 const backup = require('./backup');
 const roster = require('./roster');
+const hq = require('./hq');
 const fs = require('fs');
 const { version } = require('../package.json');
 const STARTED = Date.now();
@@ -31,7 +32,8 @@ module.exports = function startWeb(bot) {
 
   // Gzip everything except the live event stream (compression would buffer it).
   app.use(compression({ filter: (req, res) => req.path !== '/api/events' && compression.filter(req, res) }));
-  app.use(express.json({ limit: '32kb' }));
+  // The raw body is kept for HQ's signed calls (src/hq.js).
+  app.use(express.json({ limit: '32kb', verify: (req, res, buf) => { req.rawBody = buf; } }));
   app.use(cookieSession({
     name: 'tk', keys: [cfg.sessionSecret], maxAge: 7 * 24 * 3600 * 1000,
     httpOnly: true, sameSite: 'lax',
@@ -60,6 +62,7 @@ module.exports = function startWeb(bot) {
   const redirectUri = `${cfg.baseUrl}/auth/callback`;
 
   app.get('/auth/login', (req, res) => {
+    if (hq.retired()) return res.redirect(hq.deskUrl());   // tickets are handled on HQ
     const state = crypto.randomBytes(16).toString('hex');
     req.session.state = state;
     const p = new URLSearchParams({ client_id: cfg.clientId, redirect_uri: redirectUri, response_type: 'code', scope: 'identify', state });
@@ -97,6 +100,18 @@ module.exports = function startWeb(bot) {
 
   // ---------- Middleware ----------
   async function auth(req, res, next) {
+    // HQ's desk, for the staff member signed in there (src/hq.js).
+    const fromHq = hq.verify(req);
+    if (fromHq === false) return res.status(403).json({ error: 'Bad HQ signature' });
+    if (fromHq) {
+      if (!fromHq.id && req.method !== 'GET') return res.status(403).json({ error: 'Link your HQ account to your Discord account to handle tickets' });
+      req.user = { id: fromHq.id, name: fromHq.name, avatar: fromHq.avatar };
+      req.hq = fromHq;
+      req.access = await hq.accessFor(fromHq, bot);
+      req.isStaff = access.isStaff(req.access);
+      return next();
+    }
+    if (hq.retired()) return res.status(401).json({ error: 'Tickets are handled on HQ', hq: hq.deskUrl() });
     const user = req.session?.user;
     if (!user) return res.status(401).json({ error: 'Not logged in' });
     req.user = user;
@@ -627,6 +642,8 @@ module.exports = function startWeb(bot) {
   });
 
   // ---------- Static dashboard ----------
+  // While HQ is the desk, the dashboard's pages send people there.
+  app.get(['/', '/index.html'], (req, res, next) => (hq.retired() ? res.redirect(hq.deskUrl()) : next()));
   const pub = path.join(__dirname, '..', 'public');
   app.use(express.static(pub, {
     maxAge: '1h',

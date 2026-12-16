@@ -127,6 +127,16 @@ To connect:
 
 Calls are signed with HMAC-SHA256 over the timestamp, method, path and body, and refused after 5 minutes, so the secret is never sent.
 
+### Tickets on HQ
+Once the roster is linked, staff handle tickets on HQ (the roster site) instead of this dashboard:
+- **Admin ▸ Tickets** on HQ: every ticket, analytics, and all the settings (ticket types, panels, saved replies, blacklist, general settings).
+- **DMO and CPM offices** on HQ: a Tickets tab with the ticket types given to that office.
+- A ticket type is given to offices in its access settings (**Offices**), each from a lowest office rank (e.g. DMO from *Data Operator*). Its Discord roles, named people and roster rank limit still apply too.
+
+HQ's server calls this dashboard's API for the person signed in there, signed with `ROSTER_SECRET` (with who they are included in the signature; see `src/hq.js`). Actions need their HQ account linked to their Discord account; without it they can read but not act. HQ learns this server's address from `BASE_URL`, which the bot sends with its ticket stats, so `BASE_URL` must be the public https address.
+
+While **Handle tickets on HQ** is on (Settings → General), this dashboard's pages and the *Dashboard* links in Discord go to HQ. Turn it off to use this dashboard again.
+
 ## Check your server first
 Run this on the server, in the project folder, after `npm ci`:
 ```bash

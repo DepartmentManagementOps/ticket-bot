@@ -89,6 +89,8 @@ async function sync() {
         for (const m of list) ins.run(String(m.discordId), String(m.emp || ''), JSON.stringify(m), now);
       })();
       load();
+      // Each office's ranks, highest first, for office rank rules.
+      if (out.deptRanks && typeof out.deptRanks === 'object') setState('deptRanks', out.deptRanks);
       setState('sync', { ok: true, at: now, ms: now - started, count: list.length, site: out.site || null, error: null });
       bus.emit('config', { keys: ['roster'] });
       return { ok: true, count: list.length };
@@ -108,26 +110,43 @@ async function sync() {
 const get = (discordId) => (configured() ? all().get(String(discordId)) || null : null);
 
 // ---------- Ticket type rules ----------
-// rule: { minRank, rosters: [..], depts: [..], ping } — every condition that is set must hold. null/empty = no rule.
+const lc = (s) => String(s || '').toLowerCase();
+// rule: { minRank, rosters: [..], depts: [..], offices: [{ dept, min }], ping } — every condition that is set must hold.
+// offices: the HQ offices (DMO, CPM, …) the type is given to, each from a lowest office rank (min: a rank title, "" = any);
+// holding one of them is enough. They also decide which office desks on HQ show the type (src/hq.js). null/empty = no rule.
 function normalizeRule(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const list = (v) => (Array.isArray(v) ? [...new Set(v.map((x) => String(x).trim()).filter(Boolean))].slice(0, 25) : []);
   const minRank = raw.minRank === '' || raw.minRank == null ? null : Number(raw.minRank);
+  const seen = new Set();
+  const offices = (Array.isArray(raw.offices) ? raw.offices : []).map((o) => ({ dept: String(o?.dept || '').trim().slice(0, 30), min: String(o?.min || '').trim().slice(0, 80) }))
+    .filter((o) => o.dept && !seen.has(lc(o.dept)) && seen.add(lc(o.dept))).slice(0, 10);
   const rule = {
     minRank: Number.isInteger(minRank) && minRank >= 0 && minRank <= 99 ? minRank : null,
     rosters: list(raw.rosters),
     depts: list(raw.depts),
+    offices,
     ping: raw.ping === true,
   };
-  return rule.minRank === null && !rule.rosters.length && !rule.depts.length ? null : rule;
+  return rule.minRank === null && !rule.rosters.length && !rule.depts.length && !rule.offices.length ? null : rule;
 }
 
-const lc = (s) => String(s || '').toLowerCase();
+// Each office's ranks, highest first (from the roster's directory), to tell whether someone is at or above a lowest rank.
+const deptRanks = () => getState('deptRanks') || {};
+function officeRankOk(ranks, title, min) {
+  if (!min) return true;
+  const list = (ranks || []).map(lc), at = list.indexOf(lc(title)), need = list.indexOf(lc(min));
+  return at >= 0 && need >= 0 && at <= need;
+}
 function memberMatches(rule, m) {
   if (!rule || !m) return false;
   if (rule.minRank !== null && !(Number(m.rankNo) >= rule.minRank)) return false;
   if (rule.rosters.length && !rule.rosters.some((r) => lc(r) === lc(m.roster))) return false;
   if (rule.depts.length && !(m.depts || []).some((d) => rule.depts.some((x) => lc(x) === lc(d.dept)))) return false;
+  if (rule.offices?.length) {
+    const ranks = deptRanks(), rankKey = (dept) => Object.keys(ranks).find((k) => lc(k) === lc(dept));
+    if (!(m.depts || []).some((d) => rule.offices.some((o) => lc(o.dept) === lc(d.dept) && officeRankOk(ranks[rankKey(d.dept)], d.title, o.min)))) return false;
+  }
   return true;
 }
 const matches = (rule, discordId) => !!rule && memberMatches(rule, get(discordId));
@@ -148,7 +167,9 @@ function options() {
     (m.depts || []).forEach((d) => d.dept && depts.add(d.dept));
     if (Number.isInteger(m.rankNo) && m.rank) ranks.set(m.rankNo, m.rank);
   }
+  const offices = Object.entries(deptRanks()).map(([dept, ranks]) => ({ dept, ranks: Array.isArray(ranks) ? ranks.map(String) : [] }));
   return {
+    offices,
     rosters: [...rosters].sort(),
     depts: [...depts].sort((a, b) => a.localeCompare(b)),
     ranks: [...ranks].sort((a, b) => a[0] - b[0]).map(([no, name]) => ({ no, name })),
@@ -205,7 +226,8 @@ async function pushStats() {
   if (!configured() || !settings.get().rosterStats) return { skipped: true };
   try {
     const staff = staffStats();
-    const out = await call('POST', '/api/tickets/stats', { at: new Date().toISOString(), windowDays: 30, staff });
+    // desk: where HQ reaches this dashboard for its ticket desk (src/hq.js).
+    const out = await call('POST', '/api/tickets/stats', { at: new Date().toISOString(), windowDays: 30, staff, desk: cfg.baseUrl });
     setState('stats', { ok: true, at: Date.now(), sent: staff.length, stored: out.stored ?? null, unmatched: out.unmatched ?? null, error: null });
     return { ok: true, sent: staff.length, stored: out.stored };
   } catch (err) {
