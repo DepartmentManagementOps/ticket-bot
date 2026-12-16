@@ -6,15 +6,17 @@ const {
 const cfg = require('./config');
 const bus = require('./bus');
 const access = require('./access');
+const settings = require('./settings');
+const setup = require('./setup');
 const { q, addMessage, prep, getTypes, getType, PRIORITIES } = require('./db');
 const { renderTranscript } = require('./transcript');
 
 const P = PermissionFlagsBits;
-const COLOR = cfg.embedColor;
+const S = () => settings.get();
+const COLOR_OF = () => parseInt(S().embedColor.slice(1), 16);
 const RED = 0xb0483a;
 const STYLES = { Primary: ButtonStyle.Primary, Secondary: ButtonStyle.Secondary, Success: ButtonStyle.Success, Danger: ButtonStyle.Danger };
 const PRIORITY_ICON = { low: '⚪', normal: '🟢', high: '🟠', urgent: '🔴' };
-const DEFAULT_QUESTIONS = [{ label: 'Describe your issue', style: 'paragraph', required: true, placeholder: '' }];
 
 const client = new Client({
   intents: [
@@ -34,6 +36,8 @@ const channelName = (type, id) => `${slug(type?.name)}-${String(id).padStart(4, 
 const transcriptUrl = (id) => `${cfg.baseUrl}/#/t/${id}`;
 const displayName = (u) => u.globalName || u.username;
 const guild = () => client.guilds.cache.get(cfg.guildId);
+// Brand shown on embeds, transcripts and the dashboard: the setting, else the server's name.
+const brandName = () => S().brandName || guild()?.name || 'Tickets';
 const rid = (prefix, id) => `${prefix}-${id}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
 function emit(type, ticketId, extra = {}) {
@@ -50,7 +54,7 @@ function logSystem(ticketId, content) {
   emit('message.created', ticketId, { message: row });
 }
 
-const notice = (text, color = COLOR) => ({ embeds: [new EmbedBuilder().setColor(color).setDescription(text)] });
+const notice = (text, color = COLOR_OF()) => ({ embeds: [new EmbedBuilder().setColor(color).setDescription(text)] });
 async function channelOf(ticket) {
   return ticket?.channel_id ? client.channels.fetch(ticket.channel_id).catch(() => null) : null;
 }
@@ -82,28 +86,33 @@ async function getAccess(userId) {
   return v;
 }
 
-// Roles that get access to a ticket channel of this type. Head staff always included.
+// Roles that get access to a ticket channel of this type. Head staff (if set) always included.
 function rolesForType(type) {
   const g = guild();
-  const ids = new Set([...(type?.role_ids || []), cfg.staffRoleId]);
+  const ids = new Set([...(type?.role_ids || []), S().staffRoleId].filter(Boolean));
   return [...ids].filter((id) => g.roles.cache.has(id));
 }
+// Roles pinged on a new ticket: the type's roles, else head staff, else nobody.
 function pingRolesFor(type) {
   const g = guild();
   const roles = (type?.role_ids || []).filter((r) => g.roles.cache.has(r));
-  return roles.length ? roles : [cfg.staffRoleId];
+  if (roles.length) return roles;
+  const staff = S().staffRoleId;
+  return staff && g.roles.cache.has(staff) ? [staff] : [];
 }
+// Category for new/transferred ticket channels: the type's own, else the default, else none.
+const categoryFor = (type, g = guild()) => [type?.category_id, S().categoryId].find((cid) => cid && g.channels.cache.has(cid)) || null;
 
 // ---------- Panels ----------
 function buildPanel({ title, description } = {}) {
   const types = getTypes().filter((t) => t.enabled).slice(0, 25);
   const lines = types.map((t) => `${t.emoji ? `${t.emoji} ` : ''}**${t.name}**${t.description ? ` — ${t.description}` : ''}`);
   const embed = new EmbedBuilder()
-    .setColor(COLOR)
-    .setAuthor({ name: cfg.brandName })
-    .setTitle(title || 'Need help?')
+    .setColor(COLOR_OF())
+    .setAuthor({ name: brandName() })
+    .setTitle(title || S().panelTitle)
     .setDescription([
-      description || 'Pick the option that fits best and a private ticket will be opened with the right team.',
+      description || S().panelDescription,
       '',
       ...(types.length ? lines : ['*Tickets are currently closed.*']),
     ].join('\n').slice(0, 4096));
@@ -158,7 +167,7 @@ function listPanels() {
 // Data for the dashboard's settings pickers.
 function guildMeta() {
   const g = guild();
-  if (!g) return { roles: [], categories: [], channels: [], staffRoleId: cfg.staffRoleId, ready: false };
+  if (!g) return { roles: [], categories: [], channels: [], staffRoleId: S().staffRoleId, ready: false };
   const me = g.members.me;
   return {
     ready: true,
@@ -175,7 +184,7 @@ function guildMeta() {
       .filter((c) => (c.type === ChannelType.GuildText || c.type === ChannelType.GuildAnnouncement) && c.permissionsFor(me)?.has([P.ViewChannel, P.SendMessages]))
       .sort((a, b) => a.rawPosition - b.rawPosition)
       .map((c) => ({ id: c.id, name: c.name })),
-    staffRoleId: cfg.staffRoleId,
+    staffRoleId: S().staffRoleId,
   };
 }
 
@@ -218,7 +227,17 @@ const commands = [
     .addSubcommand((s) => s.setName('check').setDescription('Is this user blocked?')
       .addUserOption((o) => o.setName('user').setDescription('User').setRequired(true))),
   new SlashCommandBuilder().setName('ticketstats').setDescription('Ticket numbers for the last 7 days'),
+  setup.command,
 ].map((c) => c.toJSON());
+
+// Ticket types or settings changed (dashboard or /setup): re-render posted panels once things settle.
+let panelTimer;
+bus.on('config', () => {
+  clearTimeout(panelTimer);
+  panelTimer = setTimeout(() => {
+    if (client.isReady()) refreshPanels().catch((err) => console.error('Panel refresh failed:', err.message));
+  }, 1500);
+});
 
 client.once(Events.ClientReady, async (c) => {
   const g = await c.guilds.fetch(cfg.guildId);
@@ -234,15 +253,16 @@ client.once(Events.ClientReady, async (c) => {
   }
   refreshPanels().catch((err) => console.error('Panel refresh failed:', err.message));
   updatePresence();
-  if (cfg.autoCloseHours > 0) {
-    setInterval(() => sweepInactive().catch((e) => console.error('Inactivity sweep failed:', e.message)), 10 * 60_000).unref();
-    sweepInactive().catch(() => {});
-  }
-  console.log(`Bot ready as ${c.user.tag} — ${openByChannel.size} open tickets, ${getTypes().length} ticket types`);
+  // The sweep checks the inactivity setting each run, so turning it on/off needs no restart.
+  setInterval(() => sweepInactive().catch((e) => console.error('Inactivity sweep failed:', e.message)), 10 * 60_000).unref();
+  sweepInactive().catch(() => {});
+  const n = getTypes().length;
+  console.log(`Bot ready as ${c.user.tag} — ${openByChannel.size} open tickets, ${n} ticket types`);
+  if (!n) console.log('No ticket types yet: create them on the dashboard (Settings) or with /setup type add in Discord.');
 });
 
 // ---------- Ticket form ----------
-const questionsFor = (type) => (type.questions?.length ? type.questions : DEFAULT_QUESTIONS).slice(0, 4);
+const questionsFor = (type) => (type.questions?.length ? type.questions : [{ label: S().defaultQuestion, style: 'paragraph', required: true, placeholder: '' }]).slice(0, 4);
 
 function buildModal(type) {
   const modal = new ModalBuilder().setCustomId(`ticket:modal:${type.id}`).setTitle(`Open ticket: ${type.name}`.slice(0, 45));
@@ -263,8 +283,9 @@ function buildModal(type) {
 function openBlocker(userId, guildId) {
   const bl = q.getBlacklist.get(userId);
   if (bl) return `You can't open tickets${bl.reason ? `: ${bl.reason}` : '.'}`;
-  if (q.countOpenByUser.get(guildId, userId).n >= cfg.maxOpen) {
-    return cfg.maxOpen === 1 ? 'You already have an open ticket.' : `You already have ${cfg.maxOpen} open tickets.`;
+  const max = S().maxOpen;
+  if (q.countOpenByUser.get(guildId, userId).n >= max) {
+    return max === 1 ? 'You already have an open ticket.' : `You already have ${max} open tickets.`;
   }
   return null;
 }
@@ -286,7 +307,7 @@ async function createTicket(interaction, type, subject, answers) {
 
   const allow = [P.ViewChannel, P.SendMessages, P.ReadMessageHistory, P.AttachFiles, P.EmbedLinks];
   const roleIds = rolesForType(type);
-  const parentId = [type.category_id, cfg.categoryId].find((cid) => cid && g.channels.cache.has(cid));
+  const parentId = categoryFor(type, g);
 
   let channel;
   try {
@@ -324,10 +345,10 @@ async function createTicket(interaction, type, subject, answers) {
   const pingRoles = pingRolesFor(type);
   const history = q.userHistory.get(g.id, user.id);
   const embed = new EmbedBuilder()
-    .setColor(COLOR)
+    .setColor(COLOR_OF())
     .setAuthor({ name: `${type.emoji ? `${type.emoji} ` : ''}${type.name} · File № ${String(id).padStart(4, '0')}` })
     .setTitle(subject.slice(0, 256))
-    .setFooter({ text: `A staff member will be with you shortly · ${history.total - 1} earlier ticket(s) from this user` })
+    .setFooter({ text: `${S().welcomeMessage ? `${S().welcomeMessage} · ` : ''}${history.total - 1} earlier ticket(s) from this user` })
     .setTimestamp();
   if (answers.length === 1) embed.setDescription(answers[0].a.slice(0, 4000));
   else embed.addFields(answers.map((x) => ({ name: x.q.slice(0, 256), value: (x.a || '—').slice(0, 1024) })));
@@ -338,7 +359,7 @@ async function createTicket(interaction, type, subject, answers) {
     new ButtonBuilder().setLabel('Open on dashboard').setStyle(ButtonStyle.Link).setURL(transcriptUrl(id)),
   );
   await channel.send({
-    content: `${user} ${pingRoles.map((r) => `<@&${r}>`).join(' ')}`,
+    content: [`${user}`, ...pingRoles.map((r) => `<@&${r}>`)].join(' '),
     embeds: [embed], components: [row],
     allowedMentions: { users: [user.id], roles: pingRoles },
   });
@@ -403,7 +424,7 @@ async function transferTicket(ticketId, staff, typeId) {
     const allow = { ViewChannel: true, SendMessages: true, ReadMessageHistory: true, AttachFiles: true, EmbedLinks: true };
     for (const r of oldRoles) if (!newRoles.includes(r)) await channel.permissionOverwrites.delete(r).catch(() => {});
     for (const r of newRoles) await channel.permissionOverwrites.edit(r, allow).catch(() => {});
-    const parentId = [type.category_id, cfg.categoryId].find((cid) => cid && g.channels.cache.has(cid));
+    const parentId = categoryFor(type, g);
     await channel.edit({ name: channelName(type, t.id), ...(parentId && parentId !== channel.parentId ? { parent: parentId, lockPermissions: false } : {}) }).catch(() => {});
   }
   q.setType.run({ id: ticketId, type_id: type.id, type_name: type.name });
@@ -435,7 +456,7 @@ async function closeTicket(ticketId, closer, reason = null) {
   const closed = q.getTicket.get(ticketId);
   const summary = new EmbedBuilder()
     .setColor(RED)
-    .setAuthor({ name: cfg.brandName })
+    .setAuthor({ name: brandName() })
     .setTitle(`Ticket #${ticketId} closed`)
     .addFields(
       { name: 'Subject', value: (t.subject || '—').slice(0, 1024) },
@@ -450,23 +471,25 @@ async function closeTicket(ticketId, closer, reason = null) {
     .setDescription(`[View transcript](${transcriptUrl(ticketId)})`)
     .setTimestamp();
 
+  const { closeDelaySeconds: delay, logChannelId, ratings, dmOnClose } = S();
   const channel = await channelOf(t);
   if (channel) {
-    await channel.send(notice('🔒 Closing this ticket in 5 seconds…', RED)).catch(() => {});
-    setTimeout(() => channel.delete(`Ticket #${ticketId} closed`).catch(() => {}), 5000);
+    if (delay) await channel.send(notice(`🔒 Closing this ticket in ${delay} second${delay === 1 ? '' : 's'}…`, RED)).catch(() => {});
+    setTimeout(() => channel.delete(`Ticket #${ticketId} closed`).catch(() => {}), delay * 1000);
   }
-  if (cfg.logChannelId) {
-    const log = await client.channels.fetch(cfg.logChannelId).catch(() => null);
+  if (logChannelId) {
+    const log = await client.channels.fetch(logChannelId).catch(() => null);
     if (log) {
-      const html = renderTranscript(closed, q.messages.all(ticketId), { includeNotes: true });
+      const html = renderTranscript(closed, q.messages.all(ticketId), { includeNotes: true, brand: brandName() });
       const file = new AttachmentBuilder(Buffer.from(html, 'utf8'), { name: `ticket-${String(ticketId).padStart(4, '0')}.html` });
       log.send({ embeds: [summary], files: [file] }).catch((e) => console.error('Log post failed:', e.message));
     }
   }
 
   // DM the opener (DMs may be closed). Offer a rating unless they closed it as staff.
-  const dm = { embeds: [summary] };
-  if (cfg.ratings) {
+  if (!dmOnClose && !ratings) return true;
+  const dm = { embeds: dmOnClose ? [summary] : [] };
+  if (ratings) {
     dm.content = 'How did we do? Your rating helps the team improve.';
     dm.components = [new ActionRowBuilder().addComponents([1, 2, 3, 4, 5].map((n) =>
       new ButtonBuilder().setCustomId(`ticket:rate:${ticketId}:${n}`).setLabel('★'.repeat(n)).setStyle(n >= 4 ? ButtonStyle.Success : ButtonStyle.Secondary)))];
@@ -485,7 +508,7 @@ async function sendFromWeb(ticketId, staff, content) {
   if (!t || t.status !== 'open') throw new Error('Ticket is not open');
   const channel = await client.channels.fetch(t.channel_id);
   const msg = await channel.send({
-    embeds: [new EmbedBuilder().setColor(COLOR).setAuthor({ name: staff.name, iconURL: staff.avatar }).setDescription(content.slice(0, 4096))],
+    embeds: [new EmbedBuilder().setColor(COLOR_OF()).setAuthor({ name: staff.name, iconURL: staff.avatar }).setDescription(content.slice(0, 4096))],
     allowedMentions: { parse: [] },
   });
   const row = {
@@ -511,17 +534,19 @@ function addNote(ticketId, staff, content) {
 
 // ---------- Inactivity ----------
 async function sweepInactive() {
+  const { autoCloseHours, autoCloseGraceHours } = S();
+  if (!autoCloseHours) return;
   const now = Date.now();
-  const idleMs = cfg.autoCloseHours * 3600_000;
-  const graceMs = cfg.autoCloseGraceHours * 3600_000;
+  const idleMs = autoCloseHours * 3600_000;
+  const graceMs = autoCloseGraceHours * 3600_000;
   for (const t of q.staleCandidates.all(cfg.guildId, now - idleMs)) {
     if (!t.stale_warned_at) {
       q.setStaleWarned.run(now, t.id);
-      logSystem(t.id, `No activity for ${cfg.autoCloseHours}h — auto-close warning sent`);
+      logSystem(t.id, `No activity for ${autoCloseHours}h — auto-close warning sent`);
       const ch = await channelOf(t);
       ch?.send({
         content: `<@${t.user_id}>`,
-        ...notice(`⏰ This ticket has been quiet for a while. It will close automatically in **${cfg.autoCloseGraceHours}h** unless someone replies.`, 0xc9a227),
+        ...notice(`⏰ This ticket has been quiet for a while. It will close automatically in **${autoCloseGraceHours}h** unless someone replies.`, 0xc9a227),
         allowedMentions: { users: [t.user_id] },
       }).catch(() => {});
     } else if (now - t.stale_warned_at >= graceMs) {
@@ -558,12 +583,14 @@ client.on(Events.InteractionCreate, async (i) => {
     const eph = (content) => i.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
     const notTicket = () => eph('This is not an open ticket channel.');
     const staffOnly = () => eph('Only staff for this ticket type can do that.');
+    // Default command permissions can be overridden per server, so check again here.
+    const isAdmin = () => !!i.memberPermissions?.has(P.ManageGuild);
 
     // Autocomplete: ticket types for /transfer, saved replies for /snippet.
     if (i.isAutocomplete()) {
       const focused = String(i.options.getFocused() || '').toLowerCase();
       let list = [];
-      if (i.commandName === 'transfer') {
+      if (i.commandName === 'transfer' || (i.commandName === 'setup' && i.options.getFocused(true).name === 'type')) {
         list = getTypes().filter((t) => t.name.toLowerCase().includes(focused)).map((t) => ({ name: `${t.emoji && !t.emoji.startsWith('<') ? `${t.emoji} ` : ''}${t.name}`.slice(0, 100), value: String(t.id) }));
       } else if (i.commandName === 'snippet') {
         list = q.listSnippets.all().filter((s) => s.name.toLowerCase().includes(focused)).map((s) => ({ name: s.name.slice(0, 100), value: String(s.id) }));
@@ -578,7 +605,11 @@ client.on(Events.InteractionCreate, async (i) => {
         return true;
       };
       switch (i.commandName) {
+        case 'setup':
+          return setup.handle(i, { guild, brandName, color: COLOR_OF, postPanel });
         case 'panel': {
+          if (!isAdmin()) return eph('You need the Manage Server permission.');
+          if (!getTypes().some((t) => t.enabled)) return eph('There are no enabled ticket types yet. Create one with `/setup type add` or on the dashboard first.');
           await postPanel(i.channelId);
           return eph('Panel posted. Edit ticket types on the dashboard and this panel updates automatically.');
         }
@@ -620,7 +651,7 @@ client.on(Events.InteractionCreate, async (i) => {
           const raw = i.options.getString('name', true);
           const s = q.getSnippet.get(Number(raw)) || q.snippetByName.get(raw);
           if (!s) return eph('No saved reply with that name.');
-          const msg = await i.channel.send({ embeds: [new EmbedBuilder().setColor(COLOR).setAuthor({ name: me.name, iconURL: me.avatar }).setDescription(s.content.slice(0, 4096))], allowedMentions: { parse: [] } });
+          const msg = await i.channel.send({ embeds: [new EmbedBuilder().setColor(COLOR_OF()).setAuthor({ name: me.name, iconURL: me.avatar }).setDescription(s.content.slice(0, 4096))], allowedMentions: { parse: [] } });
           const row = { id: msg.id, ticket_id: ticket.id, author_id: me.id, author_name: me.name, author_avatar: me.avatar, content: s.content, attachments: '[]', is_staff: 1, via_web: 0, created_at: msg.createdTimestamp };
           addMessage(row);
           markFirstResponse(ticket.id, me.id, row.created_at);
@@ -633,6 +664,7 @@ client.on(Events.InteractionCreate, async (i) => {
           return eph('Note saved. Staff can see it on the dashboard.');
         }
         case 'blacklist': {
+          if (!isAdmin()) return eph('You need the Manage Server permission.');
           const user = i.options.getUser('user', true);
           const sub = i.options.getSubcommand();
           if (sub === 'add') {
@@ -648,7 +680,7 @@ client.on(Events.InteractionCreate, async (i) => {
           const s = weekStats();
           return i.reply({
             flags: MessageFlags.Ephemeral,
-            embeds: [new EmbedBuilder().setColor(COLOR).setTitle('Last 7 days').addFields(
+            embeds: [new EmbedBuilder().setColor(COLOR_OF()).setTitle('Last 7 days').addFields(
               { name: 'Opened', value: String(s.opened), inline: true },
               { name: 'Closed', value: String(s.closed), inline: true },
               { name: 'Open now', value: String(s.open), inline: true },
@@ -706,6 +738,7 @@ client.on(Events.InteractionCreate, async (i) => {
     }
 
     if (i.isModalSubmit()) {
+      if (await setup.handleModal(i)) return;
       if (i.customId.startsWith('ticket:modal:')) {
         const type = getType(i.customId.split(':')[2]);
         if (!type || !type.enabled) return eph('This ticket type is no longer available.');
@@ -779,9 +812,10 @@ client.on(Events.Error, (err) => console.error('Discord client error:', err.mess
 
 module.exports = {
   client,
+  status: { error: null }, // last Discord login error, shown on the dashboard
   start: () => client.login(cfg.token),
   isReady: () => client.isReady(),
-  getAccess, claimTicket, unclaimTicket, closeTicket, sendFromWeb, addNote,
+  brandName, getAccess, claimTicket, unclaimTicket, closeTicket, sendFromWeb, addNote,
   setPriority, renameTicket, transferTicket, lookupUser,
   guildMeta, postPanel, deletePanel, refreshPanels, listPanels, buildPanel,
 };

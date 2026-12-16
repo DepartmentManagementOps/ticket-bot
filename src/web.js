@@ -6,10 +6,11 @@ const cookieSession = require('cookie-session');
 const cfg = require('./config');
 const bus = require('./bus');
 const access = require('./access');
-const { db, q, prep, getTypes, getType, invalidateTypes, PRIORITIES } = require('./db');
+const settings = require('./settings');
+const types = require('./types');
+const { db, q, prep, getTypes, getType, PRIORITIES } = require('./db');
 const { renderTranscript } = require('./transcript');
 
-const STYLES = ['Primary', 'Secondary', 'Success', 'Danger'];
 const SNOWFLAKE = /^\d{17,20}$/;
 const PRIORITY_RANK = `CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END`;
 
@@ -26,8 +27,11 @@ module.exports = function startWeb(bot) {
   app.use(express.json({ limit: '32kb' }));
   app.use(cookieSession({
     name: 'tk', keys: [cfg.sessionSecret], maxAge: 7 * 24 * 3600 * 1000,
-    httpOnly: true, sameSite: 'lax', secure: cfg.baseUrl.startsWith('https'),
+    httpOnly: true, sameSite: 'lax',
   }));
+  // Secure cookies only over HTTPS: lets you also open the dashboard at http://localhost while BASE_URL is https
+  // (cookie-session refuses to set a secure cookie on a plain-http request, which broke logins).
+  app.use((req, res, next) => { if (req.sessionOptions) req.sessionOptions.secure = req.secure; next(); });
   app.use((req, res, next) => {
     res.set({
       'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin',
@@ -36,8 +40,8 @@ module.exports = function startWeb(bot) {
     next();
   });
 
-  app.get('/healthz', (req, res) => res.json({ ok: true, discord: bot.isReady() }));
-  app.get('/api/config', (req, res) => res.json({ brandName: cfg.brandName }));
+  app.get('/healthz', (req, res) => res.json({ ok: true, discord: bot.isReady(), discordError: bot.status?.error || null }));
+  app.get('/api/config', (req, res) => res.json({ brandName: bot.brandName(), discord: bot.isReady(), discordError: bot.status?.error || null }));
 
   // ---------- Discord OAuth2 login ----------
   const redirectUri = `${cfg.baseUrl}/auth/callback`;
@@ -136,7 +140,7 @@ module.exports = function startWeb(bot) {
     isAdmin: req.access.admin,
     allTypes: req.access.all,
     typeIds: access.typeIds(req.access),
-    brandName: cfg.brandName,
+    brandName: bot.brandName(),
   }));
 
   // Public-ish type list (names/emojis) for filters and badges.
@@ -202,7 +206,7 @@ module.exports = function startWeb(bot) {
   });
 
   app.get('/api/tickets/:id/transcript.html', auth, loadTicket, (req, res) => {
-    const html = renderTranscript(req.ticket, q.messages.all(req.ticket.id), { includeNotes: req.canHandle });
+    const html = renderTranscript(req.ticket, q.messages.all(req.ticket.id), { includeNotes: req.canHandle, brand: bot.brandName() });
     res.set({ 'Content-Type': 'text/html; charset=utf-8', 'Content-Disposition': `attachment; filename="ticket-${String(req.ticket.id).padStart(4, '0')}.html"` });
     res.send(html);
   });
@@ -365,53 +369,18 @@ module.exports = function startWeb(bot) {
   }));
   app.delete('/api/admin/blacklist/:userId', csrf, auth, admin, (req, res) => { q.removeBlacklist.run(String(req.params.userId)); res.json({ ok: true }); });
 
+  // ---------- Admin: general settings ----------
+  // Same settings as /setup in Discord. Panels re-render on their own after a change.
+  app.get('/api/admin/settings', auth, admin, (req, res) => res.json({ values: settings.get(), fields: settings.describe(), brandName: bot.brandName() }));
+
+  app.put('/api/admin/settings', csrf, auth, admin, (req, res) => {
+    const patch = req.body && typeof req.body === 'object' ? req.body : {};
+    const r = settings.update(patch);
+    if (r.error) return res.status(400).json({ error: r.error });
+    res.json({ values: r.values, brandName: bot.brandName() });
+  });
+
   // ---------- Admin: ticket types & panels ----------
-  const refreshPanels = () => bot.refreshPanels().catch((err) => console.error('Panel refresh failed:', err.message));
-
-  function validateQuestions(list) {
-    if (list == null) return { value: null };
-    if (!Array.isArray(list) || list.length > 4) return { error: 'Up to 4 form questions' };
-    const out = [];
-    for (const raw of list) {
-      const label = String(raw?.label || '').trim();
-      if (!label) continue;
-      if (label.length > 45) return { error: 'Question labels must be 45 characters or fewer' };
-      out.push({
-        label,
-        style: raw.style === 'short' ? 'short' : 'paragraph',
-        required: raw.required !== false,
-        placeholder: String(raw.placeholder || '').trim().slice(0, 100),
-      });
-    }
-    return { value: out.length ? JSON.stringify(out) : null };
-  }
-
-  function validateType(body) {
-    const name = String(body.name || '').trim();
-    if (!name || name.length > 80) return { error: 'Name must be 1–80 characters' };
-    const emoji = String(body.emoji || '').trim();
-    const emojiOk = !emoji || /^<a?:\w{2,32}:\d{17,20}>$/.test(emoji) || (emoji.length <= 16 && /\p{Extended_Pictographic}/u.test(emoji) && !/[\w\s]/.test(emoji));
-    if (!emojiOk) return { error: 'Emoji must be a single emoji or a custom emoji like <:name:123456789012345678>' };
-    const roleIds = Array.isArray(body.role_ids) ? [...new Set(body.role_ids.map(String))] : [];
-    if (roleIds.some((r) => !SNOWFLAKE.test(r)) || roleIds.length > 25) return { error: 'Invalid roles' };
-    const categoryId = body.category_id ? String(body.category_id) : null;
-    if (categoryId && !SNOWFLAKE.test(categoryId)) return { error: 'Invalid category' };
-    const qs = validateQuestions(body.questions);
-    if (qs.error) return { error: qs.error };
-    return {
-      row: {
-        name,
-        emoji: emoji || null,
-        description: String(body.description || '').trim().slice(0, 100) || null,
-        role_ids: JSON.stringify(roleIds),
-        category_id: categoryId,
-        style: STYLES.includes(body.style) ? body.style : 'Primary',
-        enabled: body.enabled === false ? 0 : 1,
-        questions: qs.value,
-      },
-    };
-  }
-
   app.get('/api/admin/meta', auth, admin, (req, res) => res.json(bot.guildMeta()));
 
   app.get('/api/admin/types', auth, admin, (req, res) => {
@@ -419,44 +388,17 @@ module.exports = function startWeb(bot) {
     res.json({ types: getTypes().map((t) => ({ ...t, open_count: counts[t.id] || 0 })) });
   });
 
-  app.post('/api/admin/types', csrf, auth, admin, (req, res) => {
-    if (getTypes().length >= 25) return res.status(400).json({ error: 'Discord allows at most 25 buttons per panel' });
-    const { row, error } = validateType(req.body || {});
-    if (error) return res.status(400).json({ error });
-    const id = Number(q.insertType.run(row).lastInsertRowid);
-    invalidateTypes();
-    refreshPanels();
-    res.json({ type: getType(id) });
-  });
-
-  app.put('/api/admin/types/:id', csrf, auth, admin, (req, res) => {
-    const id = Number(req.params.id);
-    if (!getType(id)) return res.status(404).json({ error: 'Type not found' });
-    const { row, error } = validateType(req.body || {});
-    if (error) return res.status(400).json({ error });
-    q.updateType.run({ ...row, id });
-    invalidateTypes();
-    refreshPanels();
-    res.json({ type: getType(id) });
-  });
+  const typeResult = (res, r) => (r.error ? res.status(r.status || 400).json({ error: r.error }) : res.json({ type: r.type }));
+  app.post('/api/admin/types', csrf, auth, admin, (req, res) => typeResult(res, types.createType(req.body || {})));
+  app.put('/api/admin/types/:id', csrf, auth, admin, (req, res) => typeResult(res, types.updateType(Number(req.params.id), req.body || {})));
 
   app.post('/api/admin/types/:id/move', csrf, auth, admin, (req, res) => {
-    const types = [...getTypes()];
-    const i = types.findIndex((t) => t.id === Number(req.params.id));
-    const j = i + (req.body?.dir === 'up' ? -1 : 1);
-    if (i < 0 || j < 0 || j >= types.length) return res.json({ ok: true });
-    [types[i], types[j]] = [types[j], types[i]];
-    db.transaction(() => types.forEach((t, idx) => q.setTypePosition.run(idx, t.id)))();
-    invalidateTypes();
-    refreshPanels();
+    types.moveType(Number(req.params.id), req.body?.dir === 'up' ? 'up' : 'down');
     res.json({ ok: true });
   });
 
   app.delete('/api/admin/types/:id', csrf, auth, admin, (req, res) => {
-    // Existing tickets keep their type name; only head staff/admins can handle them afterwards.
-    q.deleteType.run(Number(req.params.id));
-    invalidateTypes();
-    refreshPanels();
+    types.deleteType(Number(req.params.id));
     res.json({ ok: true });
   });
 
@@ -465,6 +407,7 @@ module.exports = function startWeb(bot) {
   app.post('/api/admin/panels', csrf, auth, admin, wrap(async (req, res) => {
     const channelId = String(req.body?.channel_id || '');
     if (!SNOWFLAKE.test(channelId)) return res.status(400).json({ error: 'Pick a channel' });
+    if (!getTypes().some((t) => t.enabled)) return res.status(400).json({ error: 'Create (or enable) a ticket type first' });
     try {
       const panel = await bot.postPanel(channelId, String(req.body.title || '').slice(0, 256) || null, String(req.body.description || '').slice(0, 1000) || null);
       res.json({ panel });

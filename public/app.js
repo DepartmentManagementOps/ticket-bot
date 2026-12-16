@@ -126,11 +126,29 @@ function setBrand(name) {
   document.title = `Tickets · ${name}`;
 }
 
+$('#boot-error [data-reload]').onclick = () => location.reload();
+
+function showBootError(msg) {
+  $('#login').hidden = true;
+  $('#app').hidden = true;
+  $('#boot-error [data-msg]').textContent = msg;
+  $('#boot-error').hidden = false;
+}
+
+function showDiscordStatus(c) {
+  const el = $('#discord-down');
+  el.hidden = !c.discordError;
+  el.textContent = c.discordError ? `The bot can't connect to Discord: ${c.discordError}` : '';
+}
+
 async function boot() {
-  api('/api/config').then((c) => setBrand(c.brandName)).catch(() => {});
+  api('/api/config').then((c) => { setBrand(c.brandName); showDiscordStatus(c); }).catch(() => {});
   try {
     state.me = await api('/api/me');
-  } catch { return; }
+  } catch (err) {
+    if (err.message !== 'Not logged in') showBootError(err instanceof TypeError ? 'The server is not responding. Is the bot running?' : err.message);
+    return;
+  }
   setBrand(state.me.brandName || state.brand);
   $('#login').hidden = true;
   $('#app').hidden = false;
@@ -871,7 +889,7 @@ document.addEventListener('pointerover', (e) => {
 });
 
 // ---------- Settings (Manage Server only) ----------
-const settings = { meta: null, types: [], panels: [], snippets: [], blacklist: [], editing: null, editingSnippet: null, tab: 'types' };
+const settings = { meta: null, values: null, types: [], panels: [], snippets: [], blacklist: [], editing: null, editingSnippet: null, tab: 'general' };
 const STYLE_NAMES = { Primary: 'Blurple', Secondary: 'Grey', Success: 'Green', Danger: 'Red' };
 const roleById = (id) => settings.meta.roles.find((r) => r.id === id);
 const roleColor = (r) => (r && r.color !== '#000000' ? r.color : '#99aab5');
@@ -887,31 +905,95 @@ $('#s-tabs').onclick = (e) => {
 async function openSettings() {
   setView('settings');
   try {
-    const [meta, t, p, s, b] = await Promise.all([api('/api/admin/meta'), api('/api/admin/types'), api('/api/admin/panels'), api('/api/snippets'), api('/api/admin/blacklist')]);
-    Object.assign(settings, { meta, types: t.types, panels: p.panels, snippets: s.snippets, blacklist: b.entries, editing: null, editingSnippet: null });
+    const [meta, g, t, p, s, b] = await Promise.all([api('/api/admin/meta'), api('/api/admin/settings'), api('/api/admin/types'), api('/api/admin/panels'), api('/api/snippets'), api('/api/admin/blacklist')]);
+    Object.assign(settings, { meta, values: g.values, types: t.types, panels: p.panels, snippets: s.snippets, blacklist: b.entries, editing: null, editingSnippet: null });
   } catch (e) { toast(e.message); return; }
   if (!settings.meta.ready) toast('The bot is still connecting to Discord — roles and channels will appear in a moment');
+  renderGeneral();
   renderTypes();
   renderPanels();
   renderSnippets();
   renderBlacklist();
 }
 
+// ---- General settings (same as /setup in Discord) ----
+function renderTodo() {
+  const v = settings.values;
+  const todo = [];
+  if (!settings.types.length) todo.push('Create a ticket type (Ticket types tab, or <code>/setup type add</code>).');
+  else if (!settings.types.some((t) => t.enabled)) todo.push('Enable at least one ticket type.');
+  if (!v.staffRoleId && settings.types.some((t) => !t.role_ids.length)) todo.push('Some ticket types have no handling role and there is no head staff role, so only admins will see those tickets.');
+  if (!settings.panels.length) todo.push('Post a panel (Panels tab, or <code>/setup panel</code>).');
+  $('#setup-todo').innerHTML = todo.length ? `<div class="sheet todo"><b>Still to do</b><ul>${todo.map((x) => `<li>${x}</li>`).join('')}</ul></div>` : '';
+}
+
+function renderGeneral() {
+  const f = $('#general-form');
+  const v = settings.values;
+  const { roles, categories, channels } = settings.meta;
+  const opts = (list, cur, none, fmt = (x) => esc(x.name)) => `<option value="">${none}</option>`
+    + list.map((x) => `<option value="${x.id}" ${x.id === cur ? 'selected' : ''}>${fmt(x)}</option>`).join('')
+    + (cur && !list.some((x) => x.id === cur) ? `<option value="${esc(cur)}" selected>⚠ missing (${esc(cur)})</option>` : '');
+  f.elements.staffRoleId.innerHTML = opts(roles, v.staffRoleId, 'None (admins only)', (r) => `@${esc(r.name)}`);
+  f.elements.categoryId.innerHTML = opts(categories, v.categoryId, 'None (top of the server)');
+  f.elements.logChannelId.innerHTML = opts(channels, v.logChannelId, 'None (no log)', (c) => `#${esc(c.name)}`);
+  for (const k of ['maxOpen', 'closeDelaySeconds', 'autoCloseHours', 'autoCloseGraceHours', 'brandName', 'embedColor', 'panelTitle', 'panelDescription', 'welcomeMessage', 'defaultQuestion']) {
+    f.elements[k].value = v[k] ?? '';
+  }
+  for (const k of ['dmOnClose', 'ratings']) f.elements[k].checked = !!v[k];
+  f.elements.brandName.placeholder = settings.meta.guildName || 'Server name';
+  $('[data-color-pick]', f).value = v.embedColor;
+  f.querySelector('[data-saved]').textContent = '';
+  renderTodo();
+}
+
+$('#general-form [data-color-pick]').oninput = (e) => { $('#general-form').elements.embedColor.value = e.target.value; };
+$('#general-form').elements.embedColor.oninput = (e) => {
+  const c = e.target.value.trim().replace(/^#?/, '#');
+  if (/^#[0-9a-f]{6}$/i.test(c)) $('#general-form [data-color-pick]').value = c.toLowerCase();
+};
+$('#general-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const F = e.target.elements;
+  const body = {};
+  for (const k of ['staffRoleId', 'categoryId', 'logChannelId', 'brandName']) body[k] = F[k].value || null;
+  for (const k of ['maxOpen', 'closeDelaySeconds', 'autoCloseHours', 'autoCloseGraceHours']) body[k] = Number(F[k].value);
+  for (const k of ['dmOnClose', 'ratings']) body[k] = F[k].checked;
+  for (const k of ['embedColor', 'panelTitle', 'panelDescription', 'defaultQuestion']) body[k] = F[k].value.trim() || null; // empty = default
+  body.welcomeMessage = F.welcomeMessage.value.trim(); // empty = no line
+  const btn = e.target.querySelector('button[type=submit]');
+  btn.disabled = true;
+  try {
+    const r = await api('/api/admin/settings', { method: 'PUT', body: JSON.stringify(body) });
+    settings.values = r.values;
+    setBrand(r.brandName);
+    settings.meta.staffRoleId = r.values.staffRoleId;
+    renderGeneral();
+    renderTypes();
+    e.target.querySelector('[data-saved]').textContent = 'Saved';
+    toast('Settings saved', true);
+  } catch (err) { toast(err.message); }
+  finally { btn.disabled = false; }
+};
+
 async function reloadTypes() {
   settings.types = (await api('/api/admin/types')).types;
   await loadTypes();
   renderTypes();
+  renderTodo();
 }
 
 function rolesChips(t) {
-  const staff = roleById(settings.meta.staffRoleId);
-  const chips = t.role_ids.filter((id) => id !== settings.meta.staffRoleId).map((id) => {
+  const staffId = settings.meta.staffRoleId;
+  const staff = staffId && roleById(staffId);
+  const chips = t.role_ids.filter((id) => id !== staffId).map((id) => {
     const r = roleById(id);
     return r
       ? `<span class="chip"><span class="dot" style="background:${esc(roleColor(r))}"></span>${esc(r.name)}</span>`
       : '<span class="chip warn">deleted role</span>';
   });
-  chips.push(`<span class="chip" title="Head staff role always has access">★ ${esc(staff?.name || 'Head staff')}</span>`);
+  if (staff) chips.push(`<span class="chip" title="Head staff role always has access">★ ${esc(staff.name)}</span>`);
+  else if (!chips.length) chips.push('<span class="chip warn" title="Set roles here or a head staff role under General">admins only</span>');
   return chips.join('');
 }
 
@@ -954,8 +1036,8 @@ function questionRow(qq = {}) {
 function editorHtml(t) {
   const { roles, categories, staffRoleId } = settings.meta;
   const v = t || { name: '', emoji: '', description: '', role_ids: [], category_id: '', style: 'Primary', enabled: true, questions: null };
-  const staff = roleById(staffRoleId);
-  const qs = v.questions?.length ? v.questions : [{ label: 'Describe your issue', style: 'paragraph', required: true }];
+  const staff = staffRoleId && roleById(staffRoleId);
+  const qs = v.questions?.length ? v.questions : [{ label: settings.values?.defaultQuestion || '', style: 'paragraph', required: true }];
   return `<form class="editor form sheet" id="type-form">
     <h3>${t ? `Edit “${esc(t.name)}”` : 'New ticket type'}</h3>
     <div class="grid2">
@@ -966,7 +1048,7 @@ function editorHtml(t) {
       <input name="description" class="field" maxlength="100" value="${esc(v.description || '')}" placeholder="Payments, refunds and invoices"></label>
     <div class="grid2">
       <label>Category for new ticket channels
-        <select name="category_id" class="field"><option value="">Default (from .env)</option>
+        <select name="category_id" class="field"><option value="">Default (General settings)</option>
           ${categories.map((c) => `<option value="${c.id}" ${c.id === v.category_id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
         </select></label>
       <label>Button colour
@@ -974,7 +1056,7 @@ function editorHtml(t) {
     </div>
     <div>
       <p class="hint" style="margin-bottom:6px">Roles that handle this type — they're pinged on new tickets and can see, reply, claim and close them.
-        <b>${esc(staff?.name || 'Head staff')}</b> always has access too.</p>
+        ${staff ? `<b>${esc(staff.name)}</b> (head staff) always has access too.` : 'No head staff role is set (General tab), so if you pick none, only admins can handle this type.'}</p>
       <div class="role-picker">
         <input type="search" placeholder="Filter roles…" data-role-filter>
         <div class="role-list">
@@ -1003,7 +1085,7 @@ function renderTypes() {
   $('#type-editor-slot').innerHTML = settings.editing === 'new' ? editorHtml(null) : '';
   $('#types').innerHTML = settings.types.length
     ? settings.types.map((t, idx) => (settings.editing === t.id ? `<li>${editorHtml(t)}</li>` : typeRow(t, idx))).join('')
-    : '<li class="empty-row">No ticket types yet — create one to get started.</li>';
+    : '<li class="empty-row">No ticket types yet — create one to get started (or use <code>/setup type add</code> in Discord).</li>';
   $('#new-type').disabled = settings.editing !== null || settings.types.length >= 25;
   if (settings.editing !== null) bindEditor();
 }
@@ -1040,6 +1122,9 @@ function bindEditor() {
       style: $('[data-q="style"]', row).value,
       required: $('[data-q="required"]', row).checked,
     })).filter((x) => x.label);
+    // Just the untouched default question → store none, so the type follows the default if it changes later.
+    const dq = settings.values?.defaultQuestion;
+    if (questions.length === 1 && questions[0].label === dq && questions[0].style === 'paragraph' && questions[0].required && !questions[0].placeholder) questions.length = 0;
     const body = {
       name: F.name.value, emoji: F.emoji.value, description: F.description.value,
       category_id: F.category_id.value || null, style: F.style.value, enabled: F.enabled.checked,
@@ -1084,10 +1169,14 @@ $('[data-pane="types"]').addEventListener('click', async (e) => {
 function renderPanels() {
   const { channels } = settings.meta;
   $('#panels').innerHTML = settings.panels.map((p) => `<li>
-      <div class="row-main"><div class="row-name">#${esc(p.channel_name)}</div><div class="row-desc">${esc(p.title || 'Need help?')}</div></div>
+      <div class="row-main"><div class="row-name">#${esc(p.channel_name)}</div><div class="row-desc">${esc(p.title || settings.values.panelTitle)}</div></div>
       <div class="row-actions"><button class="btn danger" data-panel="${esc(p.message_id)}">Delete</button></div></li>`).join('')
     || '<li class="empty-row">No panels posted yet.</li>';
-  const sel = $('#panel-form').elements.channel_id;
+  const pf = $('#panel-form').elements;
+  pf.title.placeholder = settings.values.panelTitle;
+  pf.description.placeholder = settings.values.panelDescription;
+  renderTodo();
+  const sel = pf.channel_id;
   sel.innerHTML = '<option value="">Choose a channel…</option>' + channels.map((c) => `<option value="${c.id}">#${esc(c.name)}</option>`).join('');
 }
 

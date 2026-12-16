@@ -119,12 +119,6 @@ CREATE INDEX IF NOT EXISTS idx_tickets_closed  ON tickets (guild_id, closed_at);
 CREATE INDEX IF NOT EXISTS idx_messages_author ON messages (author_id, created_at);
 `);
 
-// Seed one type on first run so the panel works out of the box.
-if (db.prepare('SELECT COUNT(*) AS n FROM ticket_types').get().n === 0) {
-  db.prepare(`INSERT INTO ticket_types (name, emoji, description, role_ids) VALUES (?, ?, ?, ?)`)
-    .run('General Support', '🎫', 'Questions and general help', JSON.stringify([cfg.staffRoleId]));
-}
-
 const PRIORITIES = ['low', 'normal', 'high', 'urgent'];
 
 const q = {

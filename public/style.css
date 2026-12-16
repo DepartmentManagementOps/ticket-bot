@@ -514,3 +514,18 @@ input[type=checkbox] { accent-color: var(--sage-ink); width: 15px; height: 15px;
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition: none !important; }
 }
+
+/* Settings → General */
+.color-pair { display: flex; gap: 8px; align-items: center; }
+.color-pair input[type=color] { width: 40px; height: 34px; padding: 2px; border: 1px solid var(--rule); border-radius: var(--r); background: none; cursor: pointer; flex: none; }
+.color-pair .field { flex: 1; }
+.form label .hint { font-size: .75rem; }
+.todo { margin-bottom: 14px; border-left: 3px solid var(--warn-line); background: var(--warn-wash); }
+.todo ul { margin: 6px 0 0 18px; display: grid; gap: 4px; font-size: .875rem; }
+.form .grid2 > label { align-content: start; }
+
+/* Start-up problems: visible instead of a blank page */
+.boot-msg { max-width: 520px; margin: 18vh auto; padding: 0 24px; font-family: var(--sans, sans-serif); color: var(--ink, inherit); }
+.boot-msg h1 { font-family: var(--serif, serif); font-size: 1.6rem; margin-bottom: 8px; }
+.boot-msg p { margin: 8px 0; color: var(--ink-2, inherit); }
+.banner-err { padding: 8px 16px; background: var(--bad-wash); color: var(--bad); border-bottom: 1px solid var(--bad-line); font-size: .875rem; text-align: center; }

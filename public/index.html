@@ -16,12 +16,21 @@
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
+  <noscript><p class="boot-msg">The dashboard needs JavaScript.</p></noscript>
+  <div id="discord-down" class="banner-err" role="alert" hidden></div>
+
+  <!-- Shown when the dashboard can't start (server unreachable or an error), instead of a blank page -->
+  <section id="boot-error" class="boot-msg" role="alert" hidden>
+    <h1>Can't load the dashboard</h1>
+    <p data-msg></p>
+    <p><button class="btn solid" type="button" data-reload>Try again</button></p>
+  </section>
 
   <!-- Login -->
   <section id="login" class="login" hidden>
     <div class="login-card">
       <img class="seal" src="/assets/img/seal.png" alt="" width="96" height="96">
-      <p class="dateline" data-brand>Repairs &amp; Advancement</p>
+      <p class="dateline" data-brand>Tickets</p>
       <h1 class="display">Ticket desk</h1>
       <p class="lead-note">Every request is a file: opened, answered, closed and kept on record. Sign in with Discord to see yours, or to work the queue if you're on staff.</p>
       <a class="btn solid btn-lg" href="/auth/login">Sign in with Discord</a>
@@ -32,7 +41,7 @@
   <div id="app" class="app" hidden>
     <header class="bar">
       <div class="bar-in">
-        <a class="brand" href="#/"><span data-brand>Repairs &amp; Advancement</span><span class="brand-tag">Tickets</span></a>
+        <a class="brand" href="#/"><span data-brand>Tickets</span><span class="brand-tag">Tickets</span></a>
         <nav id="nav" aria-label="Main">
           <a href="#/" data-nav="tickets">Tickets</a>
           <a href="#/analytics" data-nav="analytics" data-staff hidden>Analytics</a>
@@ -183,7 +192,8 @@
               <h1 class="page-title">Settings</h1>
             </div>
             <div id="s-tabs" class="seg">
-              <button type="button" data-tab="types" class="on">Ticket types</button>
+              <button type="button" data-tab="general" class="on">General</button>
+              <button type="button" data-tab="types">Ticket types</button>
               <button type="button" data-tab="panels">Panels</button>
               <button type="button" data-tab="snippets">Saved replies</button>
               <button type="button" data-tab="blacklist">Blacklist</button>
@@ -191,9 +201,52 @@
           </header>
 
           <div class="s-body">
-            <section class="block" data-pane="types">
+            <section class="block" data-pane="general">
+              <div class="block-h"><h2>General</h2></div>
+              <p class="hint">How the bot behaves. Admins can change the same things in Discord with <code>/setup</code>; changes apply straight away and update every posted panel.</p>
+              <div id="setup-todo"></div>
+              <form id="general-form" class="form sheet">
+                <h3>Staff &amp; channels</h3>
+                <div class="grid2">
+                  <label>Head staff role <select name="staffRoleId" class="field"></select>
+                    <span class="hint">Sees and handles every ticket type.</span></label>
+                  <label>Default category for ticket channels <select name="categoryId" class="field"></select>
+                    <span class="hint">Used when a type has no category of its own.</span></label>
+                  <label>Log channel <select name="logChannelId" class="field"></select>
+                    <span class="hint">Closed-ticket summaries and transcripts.</span></label>
+                  <label>Open tickets per user <input name="maxOpen" type="number" class="field" min="1" max="25" required></label>
+                </div>
+                <h3>Closing</h3>
+                <div class="grid2">
+                  <label>Delete the channel after (seconds) <input name="closeDelaySeconds" type="number" class="field" min="0" max="60" required></label>
+                  <div>
+                    <label class="check"><input type="checkbox" name="dmOnClose"> DM the opener a summary</label>
+                    <label class="check"><input type="checkbox" name="ratings"> Ask the opener for a 1–5 star rating</label>
+                  </div>
+                  <label>Warn about inactivity after (hours) <input name="autoCloseHours" type="number" class="field" min="0" max="720" required>
+                    <span class="hint">0 = never auto-close.</span></label>
+                  <label>Then close after (hours) <input name="autoCloseGraceHours" type="number" class="field" min="1" max="720" required></label>
+                </div>
+                <h3>Branding &amp; messages</h3>
+                <div class="grid2">
+                  <label>Brand name <input name="brandName" class="field" maxlength="60" data-brand-placeholder>
+                    <span class="hint">Dashboard, panels and transcripts. Empty = the server name.</span></label>
+                  <label>Embed colour <span class="color-pair"><input type="color" data-color-pick aria-label="Pick colour"><input name="embedColor" class="field" maxlength="7" pattern="#?[0-9a-fA-F]{6}" required></span></label>
+                </div>
+                <label>Default panel title <input name="panelTitle" class="field" maxlength="256"></label>
+                <label>Default panel text <textarea name="panelDescription" class="field" rows="2" maxlength="1000"></textarea></label>
+                <div class="grid2">
+                  <label>Line under a new ticket <input name="welcomeMessage" class="field" maxlength="200">
+                    <span class="hint">Empty = no line.</span></label>
+                  <label>Question for types without their own form <input name="defaultQuestion" class="field" maxlength="45"></label>
+                </div>
+                <div class="form-actions"><button class="btn solid" type="submit">Save settings</button><span class="hint" data-saved></span></div>
+              </form>
+            </section>
+
+            <section class="block" data-pane="types" hidden>
               <div class="block-h"><h2>Ticket types <span class="count" id="types-count"></span></h2><button id="new-type" class="btn solid" type="button">New type</button></div>
-              <p class="hint">Each type is a button on the panel with its own form. Only its roles (plus your head staff role) can see and handle its tickets. Changes update every posted panel.</p>
+              <p class="hint">Each type is a button on the panel with its own form. Only its roles (plus the head staff role, if you set one under General) can see and handle its tickets. Changes update every posted panel.</p>
               <div id="type-editor-slot"></div>
               <ul id="types" class="ledger"></ul>
             </section>

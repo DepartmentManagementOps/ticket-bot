@@ -1,6 +1,5 @@
 // A self-contained HTML transcript of one ticket: no scripts, no external CSS, opens offline.
 // Attached to the log channel on close so the record survives even if the dashboard is down.
-const cfg = require('./config');
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -47,7 +46,7 @@ h2{font:700 18px "Century Schoolbook",Georgia,serif;border-top:2px solid var(--r
 @media(max-width:600px){.m{grid-template-columns:1fr;gap:2px}}`;
 
 // includeNotes: true for staff copies (log channel / staff download), false for the ticket opener.
-function renderTranscript(ticket, messages, { includeNotes = false } = {}) {
+function renderTranscript(ticket, messages, { includeNotes = false, brand = 'Tickets' } = {}) {
   const rows = messages
     .filter((m) => includeNotes || !m.is_note)
     .map((m) => {
@@ -70,7 +69,7 @@ function renderTranscript(ticket, messages, { includeNotes = false } = {}) {
 
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Ticket #${ticket.id} · ${esc(ticket.subject)}</title><style>${CSS}</style></head><body><div class="wrap">
-<div class="head"><div class="kick">${esc(cfg.brandName)} · FILE № ${String(ticket.id).padStart(4, '0')}</div><h1>${esc(ticket.subject)}</h1></div>
+<div class="head"><div class="kick">${esc(brand)} · FILE № ${String(ticket.id).padStart(4, '0')}</div><h1>${esc(ticket.subject)}</h1></div>
 <dl>${fields.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
 ${ticket.close_reason ? `<p><b>Close reason:</b> ${esc(ticket.close_reason)}</p>` : ''}
 <h2>Transcript</h2>
