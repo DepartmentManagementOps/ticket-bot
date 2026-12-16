@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tickets</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <!-- Login -->
+  <section id="login" class="login" hidden>
+    <div class="login-card">
+      <div class="logo">🎫</div>
+      <h1>Ticket Dashboard</h1>
+      <p>Sign in with Discord to view tickets.</p>
+      <a class="btn btn-primary btn-lg" href="/auth/login">Sign in with Discord</a>
+    </div>
+  </section>
+
+  <!-- App -->
+  <div id="app" class="app" hidden>
+    <aside class="sidebar">
+      <header class="side-head">
+        <div class="brand">🎫 Tickets <span id="live" class="live" title="Live updates"></span></div>
+        <div class="me">
+          <a id="settings-link" class="icon-btn" href="#/settings" title="Ticket types &amp; panels" hidden>⚙️</a>
+          <img id="me-avatar" alt="">
+          <button id="logout" class="link" title="Sign out">Sign out</button>
+        </div>
+      </header>
+
+      <div id="stats" class="stats" hidden>
+        <div><b id="s-open">–</b><span>Open</span></div>
+        <div><b id="s-unclaimed">–</b><span>Unclaimed</span></div>
+        <div><b id="s-closed">–</b><span>Closed 24h</span></div>
+        <div><b id="s-total">–</b><span>Total</span></div>
+      </div>
+
+      <div class="filters">
+        <div class="search-row">
+          <input id="search" type="search" placeholder="Search subject, user or #id" autocomplete="off">
+          <select id="type-filter" title="Ticket type"><option value="">All types</option></select>
+        </div>
+        <div id="tabs" class="tabs">
+          <button data-status="open" class="active">Open</button>
+          <button data-status="unclaimed" data-staff>Unclaimed</button>
+          <button data-status="mine" data-staff>Mine</button>
+          <button data-status="closed">Closed</button>
+          <button data-status="all">All</button>
+        </div>
+      </div>
+
+      <ul id="list" class="list"></ul>
+      <button id="more" class="btn more" hidden>Load more</button>
+    </aside>
+
+    <main class="main">
+      <div id="empty" class="empty">Select a ticket</div>
+
+      <section id="ticket" class="ticket" hidden>
+        <header class="t-head">
+          <button id="back" class="icon-btn back" aria-label="Back">←</button>
+          <div class="t-title">
+            <h2 id="t-subject"></h2>
+            <div id="t-meta" class="t-meta"></div>
+          </div>
+          <div class="t-actions">
+            <button id="claim" class="btn">Claim</button>
+            <button id="close" class="btn btn-danger">Close</button>
+          </div>
+        </header>
+        <div id="messages" class="messages"></div>
+        <form id="composer" class="composer">
+          <textarea id="input" rows="1" maxlength="2000" placeholder="Reply as staff… (Enter to send, Shift+Enter for new line)"></textarea>
+          <button class="btn btn-primary" type="submit">Send</button>
+        </form>
+        <div id="closed-note" class="closed-note" hidden></div>
+      </section>
+
+      <!-- Settings (Manage Server only) -->
+      <section id="settings" class="settings" hidden>
+        <header class="t-head">
+          <button id="settings-back" class="icon-btn back" aria-label="Back">←</button>
+          <div class="t-title"><h2>Settings</h2><div class="t-meta">Changes update every posted panel automatically.</div></div>
+        </header>
+        <div class="settings-body">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>Ticket types</h3>
+                <p class="muted">Each type is a button on the panel. Only its roles (plus your head staff role) can see and handle its tickets.</p>
+              </div>
+              <button id="new-type" class="btn btn-primary">+ New type</button>
+            </div>
+            <div id="type-editor-slot"></div>
+            <ul id="types" class="types"></ul>
+          </div>
+
+          <div class="card">
+            <h3>Panels</h3>
+            <p class="muted">The message users click to open a ticket. You can also post one with <code>/panel</code>.</p>
+            <ul id="panels" class="panels"></ul>
+            <form id="panel-form" class="form">
+              <label>Channel<select name="channel_id" required></select></label>
+              <label>Title <input name="title" maxlength="256" placeholder="Need help?"></label>
+              <label>Description <textarea name="description" rows="2" maxlength="1000" placeholder="Pick the option that fits best…"></textarea></label>
+              <div><button class="btn btn-primary" type="submit">Post panel</button></div>
+            </form>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+</body>
+</html>
