@@ -252,16 +252,10 @@
             </section>
 
             <section class="block" data-pane="panels" hidden>
-              <div class="block-h"><h2>Panels</h2></div>
-              <p class="hint">The message people click to open a ticket. You can also post one with <code>/panel</code>.</p>
+              <div class="block-h"><h2>Panels <span class="count" id="panels-count"></span></h2><button id="new-panel" class="btn solid" type="button">New panel</button></div>
+              <p class="hint">A panel is the message people use to open a ticket: its own channel, text, colour and set of ticket types, shown as a dropdown or as buttons. Make as many as you like (e.g. one for support, one for reports). Also in Discord with <code>/setup panel create</code>.</p>
+              <div id="panel-editor-slot"></div>
               <ul id="panels" class="ledger"></ul>
-              <form id="panel-form" class="form sheet">
-                <h3>Post a new panel</h3>
-                <label>Channel<select name="channel_id" class="field" required></select></label>
-                <label>Title <input name="title" class="field" maxlength="256" placeholder="Need help?"></label>
-                <label>Description <textarea name="description" class="field" rows="2" maxlength="1000" placeholder="Pick the option that fits best…"></textarea></label>
-                <div><button class="btn solid" type="submit">Post panel</button></div>
-              </form>
             </section>
 
             <section class="block" data-pane="snippets" hidden>

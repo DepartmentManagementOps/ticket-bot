@@ -1,6 +1,6 @@
 const {
   Client, GatewayIntentBits, Partials, Events, ChannelType, PermissionFlagsBits, MessageFlags, ActivityType,
-  ActionRowBuilder, ButtonBuilder, ButtonStyle, ModalBuilder, TextInputBuilder, TextInputStyle,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, StringSelectMenuOptionBuilder, ModalBuilder, TextInputBuilder, TextInputStyle,
   EmbedBuilder, SlashCommandBuilder, AttachmentBuilder,
 } = require('discord.js');
 const cfg = require('./config');
@@ -8,6 +8,7 @@ const bus = require('./bus');
 const access = require('./access');
 const settings = require('./settings');
 const setup = require('./setup');
+const panels = require('./panels');
 const { q, addMessage, prep, getTypes, getType, PRIORITIES } = require('./db');
 const { renderTranscript } = require('./transcript');
 
@@ -104,53 +105,79 @@ function pingRolesFor(type) {
 const categoryFor = (type, g = guild()) => [type?.category_id, S().categoryId].find((cid) => cid && g.channels.cache.has(cid)) || null;
 
 // ---------- Panels ----------
-function buildPanel({ title, description } = {}) {
-  const types = getTypes().filter((t) => t.enabled).slice(0, 25);
-  const lines = types.map((t) => `${t.emoji ? `${t.emoji} ` : ''}**${t.name}**${t.description ? ` — ${t.description}` : ''}`);
+// panel: a (parsed) panels row, or {} for a default panel with every enabled type as buttons.
+function buildPanel(panel = {}) {
+  const p = { mode: 'buttons', show_list: true, type_ids: null, ...panel };
+  const list = panels.typesOf(p);
+  const lines = list.map((t) => `${t.emoji ? `${t.emoji} ` : ''}**${t.name}**${t.description ? ` — ${t.description}` : ''}`);
+  const body = [p.description || S().panelDescription];
+  if (!list.length) body.push('', '*Tickets are currently closed.*');
+  else if (p.show_list) body.push('', ...lines);
   const embed = new EmbedBuilder()
-    .setColor(COLOR_OF())
-    .setAuthor({ name: brandName() })
-    .setTitle(title || S().panelTitle)
-    .setDescription([
-      description || S().panelDescription,
-      '',
-      ...(types.length ? lines : ['*Tickets are currently closed.*']),
-    ].join('\n').slice(0, 4096));
+    .setColor(p.color ? parseInt(p.color.slice(1), 16) : COLOR_OF())
+    .setTitle((p.title || S().panelTitle).slice(0, 256))
+    .setDescription(body.join('\n').slice(0, 4096));
+  if (p.footer) embed.setFooter({ text: p.footer.slice(0, 2048) });
 
   const rows = [];
-  for (let i = 0; i < types.length; i += 5) {
-    rows.push(new ActionRowBuilder().addComponents(types.slice(i, i + 5).map((t) => {
-      const b = new ButtonBuilder().setCustomId(`ticket:open:${t.id}`).setLabel(t.name.slice(0, 80)).setStyle(STYLES[t.style] || ButtonStyle.Primary);
-      if (t.emoji) b.setEmoji(t.emoji);
-      return b;
-    })));
+  if (list.length && p.mode === 'select') {
+    const menu = new StringSelectMenuBuilder().setCustomId('ticket:select')
+      .setPlaceholder((p.placeholder || 'Select a ticket type').slice(0, 150))
+      .addOptions(list.map((t) => {
+        const o = new StringSelectMenuOptionBuilder().setLabel(t.name.slice(0, 100)).setValue(String(t.id));
+        if (t.description) o.setDescription(t.description.slice(0, 100));
+        if (t.emoji) o.setEmoji(t.emoji);
+        return o;
+      }));
+    rows.push(new ActionRowBuilder().addComponents(menu));
+  } else {
+    for (let i = 0; i < list.length; i += 5) {
+      rows.push(new ActionRowBuilder().addComponents(list.slice(i, i + 5).map((t) => {
+        const btn = new ButtonBuilder().setCustomId(`ticket:open:${t.id}`).setLabel(t.name.slice(0, 80)).setStyle(STYLES[t.style] || ButtonStyle.Primary);
+        if (t.emoji) btn.setEmoji(t.emoji);
+        return btn;
+      })));
+    }
   }
   return { embeds: [embed], components: rows };
 }
 
-async function postPanel(channelId, title, description) {
+// Post a panel. `data` is already validated (see src/panels.js); {} posts a default panel with every type.
+async function postPanel(channelId, data = {}) {
   const channel = await client.channels.fetch(channelId);
-  const msg = await channel.send(buildPanel({ title, description }));
-  q.insertPanel.run({ message_id: msg.id, channel_id: channelId, title: title || null, description: description || null });
-  return { message_id: msg.id, channel_id: channelId, title, description };
+  const row = { title: null, description: null, mode: 'buttons', type_ids: null, placeholder: null, color: null, footer: null, show_list: 1, ...data };
+  const msg = await channel.send(buildPanel(panels.parse(row)));
+  q.insertPanel.run({ ...row, message_id: msg.id, channel_id: channelId, created_at: Date.now() });
+  return listPanels().find((x) => x.message_id === msg.id);
+}
+
+// Change a posted panel's look/types and re-render it in place.
+async function updatePanel(messageId, data) {
+  const cur = q.getPanel.get(messageId);
+  if (!cur) return null;
+  q.updatePanel.run({ ...data, message_id: messageId });
+  const channel = await client.channels.fetch(cur.channel_id);
+  const msg = await channel.messages.fetch(messageId);
+  await msg.edit(buildPanel(panels.parse(q.getPanel.get(messageId))));
+  return listPanels().find((x) => x.message_id === messageId);
 }
 
 async function deletePanel(messageId) {
-  const p = q.listPanels.all().find((x) => x.message_id === messageId);
+  const p = q.getPanel.get(messageId);
   q.deletePanel.run(messageId);
   if (!p) return;
   const channel = await client.channels.fetch(p.channel_id).catch(() => null);
   await channel?.messages.delete(messageId).catch(() => {});
 }
 
-// Re-render every posted panel (called after ticket types change).
+// Re-render every posted panel (called after ticket types or settings change).
 async function refreshPanels() {
   const errors = [];
   for (const p of q.listPanels.all()) {
     try {
       const channel = await client.channels.fetch(p.channel_id);
       const msg = await channel.messages.fetch(p.message_id);
-      await msg.edit(buildPanel(p));
+      await msg.edit(buildPanel(panels.parse(p)));
     } catch (err) {
       if ([10003, 10008].includes(err.code)) q.deletePanel.run(p.message_id); // channel/message gone
       else errors.push(err.message);
@@ -161,7 +188,9 @@ async function refreshPanels() {
 
 function listPanels() {
   const g = guild();
-  return q.listPanels.all().map((p) => ({ ...p, channel_name: g?.channels.cache.get(p.channel_id)?.name || 'deleted-channel' }));
+  return q.listPanels.all().map(panels.parse).map((p) => ({
+    ...p, channel_name: g?.channels.cache.get(p.channel_id)?.name || 'deleted-channel', types: panels.typesOf(p).map((t) => t.id),
+  }));
 }
 
 // Data for the dashboard's settings pickers.
@@ -590,7 +619,10 @@ client.on(Events.InteractionCreate, async (i) => {
     if (i.isAutocomplete()) {
       const focused = String(i.options.getFocused() || '').toLowerCase();
       let list = [];
-      if (i.commandName === 'transfer' || (i.commandName === 'setup' && i.options.getFocused(true).name === 'type')) {
+      if (i.commandName === 'setup' && i.options.getFocused(true).name === 'panel') {
+        list = listPanels().map((p) => ({ name: `#${p.channel_name} — ${p.title || S().panelTitle}`.slice(0, 100), value: p.message_id }))
+          .filter((x) => x.name.toLowerCase().includes(focused));
+      } else if (i.commandName === 'transfer' || (i.commandName === 'setup' && i.options.getFocused(true).name === 'type')) {
         list = getTypes().filter((t) => t.name.toLowerCase().includes(focused)).map((t) => ({ name: `${t.emoji && !t.emoji.startsWith('<') ? `${t.emoji} ` : ''}${t.name}`.slice(0, 100), value: String(t.id) }));
       } else if (i.commandName === 'snippet') {
         list = q.listSnippets.all().filter((s) => s.name.toLowerCase().includes(focused)).map((s) => ({ name: s.name.slice(0, 100), value: String(s.id) }));
@@ -606,7 +638,7 @@ client.on(Events.InteractionCreate, async (i) => {
       };
       switch (i.commandName) {
         case 'setup':
-          return setup.handle(i, { guild, brandName, color: COLOR_OF, postPanel });
+          return setup.handle(i, setupCtx);
         case 'panel': {
           if (!isAdmin()) return eph('You need the Manage Server permission.');
           if (!getTypes().some((t) => t.enabled)) return eph('There are no enabled ticket types yet. Create one with `/setup type add` or on the dashboard first.');
@@ -705,6 +737,25 @@ client.on(Events.InteractionCreate, async (i) => {
       }
     }
 
+    const setupCtx = { guild, brandName, color: COLOR_OF, postPanel, updatePanel, deletePanel, listPanels };
+
+    if (i.isStringSelectMenu()) {
+      if (i.customId === 'ticket:select') {
+        // Put the dropdown back to its placeholder so the same option can be picked again later.
+        const reset = () => {
+          const p = q.getPanel.get(i.message.id);
+          if (p) i.message.edit(buildPanel(panels.parse(p))).catch(() => {});
+        };
+        const type = getType(i.values[0]);
+        if (!type || !type.enabled) { await eph('This ticket type is no longer available.'); return reset(); }
+        const blocked = openBlocker(i.user.id, i.guildId);
+        if (blocked) { await eph(blocked); return reset(); }
+        await i.showModal(buildModal(type));
+        return reset();
+      }
+      if (await setup.handleComponent(i, setupCtx)) return;
+    }
+
     if (i.isButton()) {
       if (i.customId.startsWith('ticket:open')) {
         // 'ticket:open' (old v1 panels) falls back to the first enabled type.
@@ -738,7 +789,7 @@ client.on(Events.InteractionCreate, async (i) => {
     }
 
     if (i.isModalSubmit()) {
-      if (await setup.handleModal(i)) return;
+      if (await setup.handleModal(i, setupCtx)) return;
       if (i.customId.startsWith('ticket:modal:')) {
         const type = getType(i.customId.split(':')[2]);
         if (!type || !type.enabled) return eph('This ticket type is no longer available.');
@@ -817,5 +868,5 @@ module.exports = {
   isReady: () => client.isReady(),
   brandName, getAccess, claimTicket, unclaimTicket, closeTicket, sendFromWeb, addNote,
   setPriority, renameTicket, transferTicket, lookupUser,
-  guildMeta, postPanel, deletePanel, refreshPanels, listPanels, buildPanel,
+  guildMeta, postPanel, updatePanel, deletePanel, refreshPanels, listPanels, buildPanel,
 };

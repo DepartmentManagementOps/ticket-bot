@@ -112,6 +112,16 @@ addColumns('messages', {
 addColumns('ticket_types', {
   questions: 'TEXT', // JSON [{label, style, required, placeholder}] — extra form fields
 });
+// Panels: each has its own look and its own set of ticket types.
+addColumns('panels', {
+  mode: "TEXT NOT NULL DEFAULT 'buttons'", // 'select' (dropdown) or 'buttons'
+  type_ids: 'TEXT',                          // JSON [typeId…] in display order; NULL = every enabled type (old panels)
+  placeholder: 'TEXT',                       // dropdown placeholder
+  color: 'TEXT',                             // '#rrggbb'; NULL = embed colour setting
+  footer: 'TEXT',
+  show_list: 'INTEGER NOT NULL DEFAULT 1',   // append "emoji Name — description" lines to the text
+  created_at: 'INTEGER',
+});
 db.exec(`
 CREATE INDEX IF NOT EXISTS idx_tickets_type    ON tickets (guild_id, type_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_tickets_created ON tickets (guild_id, created_at);
@@ -175,8 +185,14 @@ const q = {
   deleteType: db.prepare(`DELETE FROM ticket_types WHERE id = ?`),
 
   // panels
-  listPanels: db.prepare(`SELECT * FROM panels`),
-  insertPanel: db.prepare(`INSERT INTO panels (message_id, channel_id, title, description) VALUES (@message_id, @channel_id, @title, @description)`),
+  listPanels: db.prepare(`SELECT * FROM panels ORDER BY created_at, rowid`),
+  getPanel: db.prepare(`SELECT * FROM panels WHERE message_id = ?`),
+  insertPanel: db.prepare(`
+    INSERT INTO panels (message_id, channel_id, title, description, mode, type_ids, placeholder, color, footer, show_list, created_at)
+    VALUES (@message_id, @channel_id, @title, @description, @mode, @type_ids, @placeholder, @color, @footer, @show_list, @created_at)`),
+  updatePanel: db.prepare(`
+    UPDATE panels SET title = @title, description = @description, mode = @mode, type_ids = @type_ids, placeholder = @placeholder,
+      color = @color, footer = @footer, show_list = @show_list WHERE message_id = @message_id`),
   deletePanel: db.prepare(`DELETE FROM panels WHERE message_id = ?`),
 
   // snippets

@@ -7,13 +7,18 @@ A Discord ticket bot with a fast web dashboard where staff can see, reply to, cl
 - Everything else — head staff role, default category, log channel, open-ticket limit, closing behaviour, inactivity auto-close, brand name, embed colour, panel text, the welcome line and the default form question — lives in the database and can be changed live on the dashboard (**Settings → General**) or with **`/setup`** in Discord. Both stay in sync and posted panels update by themselves
 - There are no built-in ticket types: you create your own
 
+**Panels**
+- As many panels as you like, each in its own channel with its own title, text (Discord formatting and new lines), side colour, footer and **its own set of ticket types** — e.g. a *Support* panel (Miscellaneous Support, Command Audience) and a *Reports* panel (Lower / Middle / Upper / Executive Management)
+- Each panel is a **dropdown menu** (type name, emoji and description per option, custom placeholder) or **buttons**
+- Build them on the dashboard (**Settings → Panels**, with a live preview) or with `/setup panel create` in Discord. Editing a panel, or any of its ticket types, updates the message in place
+
 **Ticket types**
 - Create up to 25 types from **Settings** on the dashboard or with `/setup type add`, e.g. *General Support*, *Rank Appeals*, *Event Hosting*
 - Each type has: name, emoji, short description, button colour, its own **handling roles**, optional **category**, and its own **form** (up to 4 questions after the subject, short or long, required or optional)
 - The panel shows one button per type. Editing, reordering, disabling or deleting a type updates every posted panel instantly
 
 **Bot**
-- `/panel` (or *Post panel* on the dashboard) posts the ticket panel → user picks a type and fills its form → private channel like `rank-appeals-0007` is created, and that type's team is pinged
+- A user picks a type from a panel (dropdown or button) and fills its form → private channel like `rank-appeals-0007` is created, and that type's team is pinged
 - Buttons in each ticket: **Claim**, **Close** (asks for an optional reason) and **Open on dashboard**
 - Staff commands inside a ticket: `/claim`, `/unclaim`, `/close [reason]`, `/add @user`, `/remove @user`, `/priority`, `/rename`, `/transfer <type>` (moves it to another team: swaps access, renames, moves category, pings the new roles), `/snippet <saved reply>`, `/note <text>` (internal note)
 - `/blacklist add|remove|check` stops someone opening tickets; `/ticketstats` shows the last 7 days
@@ -79,7 +84,9 @@ Then set the bot up — either way works, and you can mix them:
 | `/setup type add / edit / delete / move / list` | Manage ticket types (`none` clears an emoji or description) |
 | `/setup type roles` | Add, remove or clear a type's handling roles |
 | `/setup type form` | Edit a type's questions, one per line: `Question \| short or long \| required or optional \| hint` |
-| `/setup panel [channel]` | Post the panel (same as `/panel`) |
+| `/setup panel create [channel] [style] [color]` | Create a panel: a form asks for the title, text, placeholder and footer, then a menu asks which ticket types go on it |
+| `/setup panel edit <panel>` | Change a panel's text, style, colour or ticket types (updates it in place) |
+| `/setup panel delete <panel>` · `/setup panel list` | Remove or list panels |
 
 If the bot can't reach Discord (bad token, Message Content intent off, network), the dashboard stays up and shows why at the top of the page, and the bot retries every minute.
 
@@ -143,6 +150,7 @@ src/web.js     Express: Discord OAuth, JSON API, SSE live stream, static files
 src/db.js      SQLite schema, migrations, prepared queries
 src/settings.js  bot settings stored in the database (dashboard + /setup)
 src/types.js   ticket type rules, shared by the dashboard and /setup
+src/panels.js  panel rules (look, style, which types), shared by the dashboard and /setup
 src/setup.js   the /setup command
 src/access.js  who can see/handle which ticket types
 src/transcript.js  standalone HTML transcripts (log channel + download)

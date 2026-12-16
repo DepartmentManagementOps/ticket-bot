@@ -8,6 +8,7 @@ const bus = require('./bus');
 const access = require('./access');
 const settings = require('./settings');
 const types = require('./types');
+const panels = require('./panels');
 const { db, q, prep, getTypes, getType, PRIORITIES } = require('./db');
 const { renderTranscript } = require('./transcript');
 
@@ -407,9 +408,21 @@ module.exports = function startWeb(bot) {
   app.post('/api/admin/panels', csrf, auth, admin, wrap(async (req, res) => {
     const channelId = String(req.body?.channel_id || '');
     if (!SNOWFLAKE.test(channelId)) return res.status(400).json({ error: 'Pick a channel' });
-    if (!getTypes().some((t) => t.enabled)) return res.status(400).json({ error: 'Create (or enable) a ticket type first' });
+    const { row, error } = panels.validate(req.body || {});
+    if (error) return res.status(400).json({ error });
     try {
-      const panel = await bot.postPanel(channelId, String(req.body.title || '').slice(0, 256) || null, String(req.body.description || '').slice(0, 1000) || null);
+      res.json({ panel: await bot.postPanel(channelId, row) });
+    } catch (err) {
+      res.status(502).json({ error: `Discord error: ${err.message}` });
+    }
+  }));
+
+  app.put('/api/admin/panels/:messageId', csrf, auth, admin, wrap(async (req, res) => {
+    const { row, error } = panels.validate(req.body || {});
+    if (error) return res.status(400).json({ error });
+    try {
+      const panel = await bot.updatePanel(String(req.params.messageId), row);
+      if (!panel) return res.status(404).json({ error: 'Panel not found' });
       res.json({ panel });
     } catch (err) {
       res.status(502).json({ error: `Discord error: ${err.message}` });

@@ -889,7 +889,7 @@ document.addEventListener('pointerover', (e) => {
 });
 
 // ---------- Settings (Manage Server only) ----------
-const settings = { meta: null, values: null, types: [], panels: [], snippets: [], blacklist: [], editing: null, editingSnippet: null, tab: 'general' };
+const settings = { meta: null, values: null, types: [], panels: [], snippets: [], blacklist: [], editing: null, editingSnippet: null, editingPanel: null, tab: 'general' };
 const STYLE_NAMES = { Primary: 'Blurple', Secondary: 'Grey', Success: 'Green', Danger: 'Red' };
 const roleById = (id) => settings.meta.roles.find((r) => r.id === id);
 const roleColor = (r) => (r && r.color !== '#000000' ? r.color : '#99aab5');
@@ -906,7 +906,7 @@ async function openSettings() {
   setView('settings');
   try {
     const [meta, g, t, p, s, b] = await Promise.all([api('/api/admin/meta'), api('/api/admin/settings'), api('/api/admin/types'), api('/api/admin/panels'), api('/api/snippets'), api('/api/admin/blacklist')]);
-    Object.assign(settings, { meta, values: g.values, types: t.types, panels: p.panels, snippets: s.snippets, blacklist: b.entries, editing: null, editingSnippet: null });
+    Object.assign(settings, { meta, values: g.values, types: t.types, panels: p.panels, snippets: s.snippets, blacklist: b.entries, editing: null, editingSnippet: null, editingPanel: null });
   } catch (e) { toast(e.message); return; }
   if (!settings.meta.ready) toast('The bot is still connecting to Discord — roles and channels will appear in a moment');
   renderGeneral();
@@ -923,7 +923,7 @@ function renderTodo() {
   if (!settings.types.length) todo.push('Create a ticket type (Ticket types tab, or <code>/setup type add</code>).');
   else if (!settings.types.some((t) => t.enabled)) todo.push('Enable at least one ticket type.');
   if (!v.staffRoleId && settings.types.some((t) => !t.role_ids.length)) todo.push('Some ticket types have no handling role and there is no head staff role, so only admins will see those tickets.');
-  if (!settings.panels.length) todo.push('Post a panel (Panels tab, or <code>/setup panel</code>).');
+  if (!settings.panels.length) todo.push('Create a panel (Panels tab, or <code>/setup panel create</code>).');
   $('#setup-todo').innerHTML = todo.length ? `<div class="sheet todo"><b>Still to do</b><ul>${todo.map((x) => `<li>${x}</li>`).join('')}</ul></div>` : '';
 }
 
@@ -1166,44 +1166,143 @@ $('[data-pane="types"]').addEventListener('click', async (e) => {
   } catch (err) { toast(err.message); }
 });
 
-function renderPanels() {
-  const { channels } = settings.meta;
-  $('#panels').innerHTML = settings.panels.map((p) => `<li>
-      <div class="row-main"><div class="row-name">#${esc(p.channel_name)}</div><div class="row-desc">${esc(p.title || settings.values.panelTitle)}</div></div>
-      <div class="row-actions"><button class="btn danger" data-panel="${esc(p.message_id)}">Delete</button></div></li>`).join('')
-    || '<li class="empty-row">No panels posted yet.</li>';
-  const pf = $('#panel-form').elements;
-  pf.title.placeholder = settings.values.panelTitle;
-  pf.description.placeholder = settings.values.panelDescription;
-  renderTodo();
-  const sel = pf.channel_id;
-  sel.innerHTML = '<option value="">Choose a channel…</option>' + channels.map((c) => `<option value="${c.id}">#${esc(c.name)}</option>`).join('');
+// ---- Panels ----
+const typeName = (id) => settings.types.find((t) => t.id === id)?.name;
+
+function panelRow(p) {
+  const names = p.types.map(typeName).filter(Boolean);
+  return `<li data-panel-id="${esc(p.message_id)}">
+    <div class="swatch" style="background:${esc(p.color || settings.values.embedColor)}"></div>
+    <div class="row-main">
+      <div class="row-name">${esc(p.title || settings.values.panelTitle)} <span class="chip mono">#${esc(p.channel_name)}</span></div>
+      <div class="chips" style="margin-top:4px"><span class="chip">${p.mode === 'select' ? '▾ Dropdown' : '▭ Buttons'}</span>
+        ${names.length ? names.map((n) => `<span class="chip">${esc(n)}</span>`).join('') : '<span class="chip warn">no ticket types</span>'}</div>
+    </div>
+    <div class="row-actions"><button class="btn" data-panel-edit>Edit</button><button class="btn danger" data-panel-del>Delete</button></div>
+  </li>`;
 }
 
-$('#panels').onclick = async (e) => {
-  const b = e.target.closest('[data-panel]');
-  if (!b || !confirm('Delete this panel message from Discord?')) return;
-  try {
-    await api(`/api/admin/panels/${b.dataset.panel}`, { method: 'DELETE' });
-    settings.panels = (await api('/api/admin/panels')).panels;
-    renderPanels();
-  } catch (err) { toast(err.message); }
+function panelEditorHtml(p) {
+  const v = p || { channel_id: '', title: '', description: '', mode: 'select', placeholder: '', color: '', footer: '', show_list: false, type_ids: [] };
+  const chosen = new Set(v.type_ids || p?.types || []);
+  const { channels } = settings.meta;
+  return `<form class="editor form sheet" id="panel-form">
+    <h3>${p ? 'Edit panel' : 'New panel'}</h3>
+    <div class="panel-edit">
+      <div class="panel-fields">
+        ${p ? `<p class="hint">Posted in <b>#${esc(p.channel_name)}</b>. To move it, create a new panel there and delete this one.</p>`
+          : `<label>Channel <select name="channel_id" class="field" required><option value="">Choose a channel…</option>
+              ${channels.map((c) => `<option value="${c.id}">#${esc(c.name)}</option>`).join('')}</select></label>`}
+        <label>Title <input name="title" class="field" maxlength="256" value="${esc(v.title || '')}" placeholder="${esc(settings.values.panelTitle)}"></label>
+        <label>Text <textarea name="description" class="field" rows="6" maxlength="4000" placeholder="${esc(settings.values.panelDescription)}">${esc(v.description || '')}</textarea>
+          <span class="hint">Discord formatting works: <code>**bold**</code>, <code>*italics*</code>, <code>__underline__</code>, new lines.</span></label>
+        <div class="grid2">
+          <label>Style <select name="mode" class="field"><option value="select" ${v.mode === 'select' ? 'selected' : ''}>Dropdown menu</option><option value="buttons" ${v.mode === 'buttons' ? 'selected' : ''}>Buttons</option></select></label>
+          <label data-only-select>Dropdown placeholder <input name="placeholder" class="field" maxlength="150" value="${esc(v.placeholder || '')}" placeholder="Select a ticket type"></label>
+          <label>Side colour <span class="color-pair"><input type="color" data-color-pick value="${esc(v.color || settings.values.embedColor)}" aria-label="Pick colour"><input name="color" class="field" maxlength="7" value="${esc(v.color || '')}" placeholder="${esc(settings.values.embedColor)} (default)"></span></label>
+          <label>Footer <input name="footer" class="field" maxlength="2048" value="${esc(v.footer || '')}" placeholder="Optional"></label>
+        </div>
+        <label class="check"><input type="checkbox" name="show_list" ${v.show_list ? 'checked' : ''}> Also list the ticket types (with descriptions) in the text</label>
+        <div>
+          <p class="hint" style="margin-bottom:6px">Ticket types on this panel — shown in the order of the Ticket types tab. A type's description is shown under it in the dropdown.</p>
+          <div class="role-list type-pick">
+            ${settings.types.map((t) => `<label><input type="checkbox" name="type" value="${t.id}" ${chosen.has(t.id) ? 'checked' : ''}>
+              ${emojiHtml(t.emoji)} ${esc(t.name)}${t.enabled ? '' : ' <span class="chip mono">disabled</span>'}</label>`).join('') || '<div class="hint" style="padding:6px">No ticket types yet — create them in the Ticket types tab first.</div>'}
+          </div>
+        </div>
+      </div>
+      <div class="panel-preview-wrap"><p class="hint">Preview</p><div class="dc-preview" data-panel-preview></div></div>
+    </div>
+    <div class="form-actions">
+      <button class="btn solid" type="submit">${p ? 'Save & update in Discord' : 'Post panel'}</button>
+      <button class="btn" type="button" data-panel-cancel>Cancel</button>
+    </div>
+  </form>`;
+}
+
+function panelBody(form) {
+  const F = form.elements;
+  return {
+    title: F.title.value, description: F.description.value, mode: F.mode.value, placeholder: F.placeholder.value,
+    color: F.color.value.trim() || null, footer: F.footer.value, show_list: F.show_list.checked,
+    type_ids: [...form.querySelectorAll('input[name=type]:checked')].map((x) => Number(x.value)),
+  };
+}
+
+// Rough Discord look so admins see what they'll get.
+function panelPreview(b) {
+  const list = settings.types.filter((t) => t.enabled && b.type_ids.includes(t.id));
+  let text = b.description.trim() || settings.values.panelDescription;
+  if (!list.length) text += '\n\n*Tickets are currently closed.*';
+  else if (b.show_list) text += `\n\n${list.map((t) => `${t.emoji && !t.emoji.startsWith('<') ? `${t.emoji} ` : ''}**${t.name}**${t.description ? ` — ${t.description}` : ''}`).join('\n')}`;
+  const color = /^#?[0-9a-f]{6}$/i.test(b.color || '') ? b.color.replace(/^#?/, '#') : settings.values.embedColor;
+  const comp = !list.length ? '' : b.mode === 'select'
+    ? `<div class="dc-select"><span>${esc(b.placeholder.trim() || 'Select a ticket type')}</span><span>⌄</span></div>
+       <div class="dc-options">${list.map((t) => `<div class="dc-option"><span class="dc-emoji">${emojiHtml(t.emoji)}</span><div><b>${esc(t.name)}</b>${t.description ? `<small>${esc(t.description)}</small>` : ''}</div></div>`).join('')}</div>`
+    : `<div class="dc-buttons">${list.map((t) => `<span class="preview-btn ${esc(t.style)}">${emojiHtml(t.emoji)} ${esc(t.name)}</span>`).join('')}</div>`;
+  return `<div class="dc-embed" style="border-left-color:${esc(color)}">
+      <div class="dc-title">${esc(b.title.trim() || settings.values.panelTitle)}</div>
+      <div class="dc-desc">${md(text)}</div>
+      ${b.footer.trim() ? `<div class="dc-footer">${esc(b.footer.trim())}</div>` : ''}
+    </div>${comp}`;
+}
+
+function renderPanels() {
+  $('#panels-count').textContent = settings.panels.length || '';
+  const ed = settings.editingPanel;
+  $('#panel-editor-slot').innerHTML = ed === 'new' ? panelEditorHtml(null) : '';
+  $('#panels').innerHTML = settings.panels.map((p) => (ed === p.message_id ? `<li>${panelEditorHtml(p)}</li>` : panelRow(p))).join('')
+    || '<li class="empty-row">No panels yet. Create one to start taking tickets.</li>';
+  $('#new-panel').disabled = ed != null;
+  renderTodo();
+  const form = $('#panel-form');
+  if (!form) return;
+  const F = form.elements;
+  const update = () => {
+    $('[data-only-select]', form).hidden = F.mode.value !== 'select';
+    $('[data-panel-preview]', form).innerHTML = panelPreview(panelBody(form));
+  };
+  form.addEventListener('input', update);
+  form.addEventListener('change', update);
+  $('[data-color-pick]', form).oninput = (e) => { F.color.value = e.target.value; update(); };
+  update();
+  form.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const body = panelBody(form);
+    const btn = form.querySelector('button[type=submit]');
+    btn.disabled = true;
+    try {
+      if (ed === 'new') await post('/api/admin/panels', { ...body, channel_id: F.channel_id.value });
+      else await api(`/api/admin/panels/${ed}`, { method: 'PUT', body: JSON.stringify(body) });
+      settings.editingPanel = null;
+      settings.panels = (await api('/api/admin/panels')).panels;
+      renderPanels();
+      toast(ed === 'new' ? 'Panel posted' : 'Panel updated in Discord', true);
+    } catch (err) { toast(err.message); btn.disabled = false; }
+  };
+}
+
+$('#new-panel').onclick = () => {
+  if (!settings.types.length) { toast('Create a ticket type first (Ticket types tab)'); return; }
+  settings.editingPanel = 'new';
+  renderPanels();
 };
 
-$('#panel-form').onsubmit = async (e) => {
-  e.preventDefault();
-  const f = e.target;
-  const btn = f.querySelector('button');
-  btn.disabled = true;
-  try {
-    await post('/api/admin/panels', { channel_id: f.elements.channel_id.value, title: f.elements.title.value, description: f.elements.description.value });
-    settings.panels = (await api('/api/admin/panels')).panels;
-    renderPanels();
-    f.reset();
-    toast('Panel posted', true);
-  } catch (err) { toast(err.message); }
-  finally { btn.disabled = false; }
-};
+$('[data-pane="panels"]').addEventListener('click', async (e) => {
+  if (e.target.closest('[data-panel-cancel]')) { settings.editingPanel = null; renderPanels(); return; }
+  const li = e.target.closest('li[data-panel-id]');
+  if (!li) return;
+  const id = li.dataset.panelId;
+  if (e.target.closest('[data-panel-edit]')) { settings.editingPanel = id; renderPanels(); return; }
+  if (e.target.closest('[data-panel-del]') && confirm('Delete this panel message from Discord?')) {
+    try {
+      await api(`/api/admin/panels/${id}`, { method: 'DELETE' });
+      settings.panels = (await api('/api/admin/panels')).panels;
+      renderPanels();
+    } catch (err) { toast(err.message); }
+  }
+});
 
 // Saved replies
 function snippetEditor(s) {

@@ -529,3 +529,26 @@ input[type=checkbox] { accent-color: var(--sage-ink); width: 15px; height: 15px;
 .boot-msg h1 { font-family: var(--serif, serif); font-size: 1.6rem; margin-bottom: 8px; }
 .boot-msg p { margin: 8px 0; color: var(--ink-2, inherit); }
 .banner-err { padding: 8px 16px; background: var(--bad-wash); color: var(--bad); border-bottom: 1px solid var(--bad-line); font-size: .875rem; text-align: center; }
+
+/* Panel editor + Discord-style preview */
+.swatch { width: 6px; align-self: stretch; border-radius: 3px; flex: none; }
+.panel-edit { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+.panel-fields { display: grid; gap: 12px; }
+.type-pick { max-height: 220px; }
+.panel-preview-wrap { position: sticky; top: 12px; }
+.dc-preview { background: #313338; color: #dbdee1; border-radius: 8px; padding: 14px; font: 15px/1.375 "gg sans", "Instrument Sans", "Helvetica Neue", Arial, sans-serif; }
+.dc-embed { background: #2b2d31; border-left: 4px solid; border-radius: 4px; padding: 10px 14px 12px; max-width: 432px; }
+.dc-title { font-weight: 700; color: #f2f3f5; margin-bottom: 6px; font-size: 1rem; }
+.dc-desc { white-space: pre-wrap; font-size: .875rem; word-wrap: break-word; }
+.dc-desc b { color: #f2f3f5; }
+.dc-footer { margin-top: 8px; font-size: .75rem; color: #b5bac1; }
+.dc-select { display: flex; justify-content: space-between; align-items: center; max-width: 400px; margin-top: 8px; padding: 9px 12px; background: #1e1f22; border: 1px solid #1e1f22; border-radius: 4px; color: #949ba4; font-size: .875rem; }
+.dc-options { max-width: 400px; margin-top: 4px; background: #2b2d31; border: 1px solid #1e1f22; border-radius: 4px; overflow: hidden; }
+.dc-option { display: flex; gap: 10px; align-items: center; padding: 8px 12px; font-size: .875rem; border-top: 1px solid #1e1f22; }
+.dc-option:first-child { border-top: 0; }
+.dc-option b { display: block; color: #f2f3f5; font-weight: 500; }
+.dc-option small { display: block; color: #b5bac1; font-size: .8125rem; }
+.dc-emoji { width: 22px; text-align: center; flex: none; }
+.dc-emoji img { width: 20px; height: 20px; vertical-align: middle; }
+.dc-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+@media (max-width: 900px) { .panel-edit { grid-template-columns: 1fr; } .panel-preview-wrap { position: static; } }
