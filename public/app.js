@@ -900,13 +900,14 @@ $('#s-tabs').onclick = (e) => {
   settings.tab = b.dataset.tab;
   $$('#s-tabs button').forEach((x) => x.classList.toggle('on', x === b));
   $$('[data-pane]').forEach((p) => (p.hidden = p.dataset.pane !== settings.tab));
+  if (settings.tab === 'system') renderSystem();
 };
 
 async function openSettings() {
   setView('settings');
   try {
     const [meta, g, t, p, s, b] = await Promise.all([api('/api/admin/meta'), api('/api/admin/settings'), api('/api/admin/types'), api('/api/admin/panels'), api('/api/snippets'), api('/api/admin/blacklist')]);
-    Object.assign(settings, { meta, values: g.values, types: t.types, panels: p.panels, snippets: s.snippets, blacklist: b.entries, editing: null, editingSnippet: null, editingPanel: null });
+    Object.assign(settings, { meta, values: g.values, fields: g.fields, types: t.types, panels: p.panels, snippets: s.snippets, blacklist: b.entries, editing: null, editingSnippet: null, editingPanel: null });
   } catch (e) { toast(e.message); return; }
   await loadUserNames();
   if (!settings.meta.ready) toast('The bot is still connecting to Discord — roles and channels will appear in a moment');
@@ -966,15 +967,28 @@ function renderGeneral() {
   f.elements.staffRoleId.value = pickLabel('role', v.staffRoleId);
   f.elements.categoryId.value = pickLabel('category', v.categoryId);
   f.elements.logChannelId.value = pickLabel('channel', v.logChannelId);
-  for (const k of ['maxOpen', 'closeDelaySeconds', 'autoCloseHours', 'autoCloseGraceHours', 'brandName', 'embedColor', 'panelTitle', 'panelDescription', 'welcomeMessage', 'defaultQuestion']) {
+  for (const k of ['maxOpen', 'closeDelaySeconds', 'autoCloseHours', 'autoCloseGraceHours', 'remindAfterMinutes', 'channelNameTemplate', 'brandName', 'embedColor', 'panelTitle', 'panelDescription', 'welcomeMessage', 'defaultQuestion']) {
     f.elements[k].value = v[k] ?? '';
   }
-  for (const k of ['dmOnClose', 'ratings']) f.elements[k].checked = !!v[k];
+  for (const k of ['dmOnClose', 'dmTranscript', 'ratings']) f.elements[k].checked = !!v[k];
+  namePreview();
   f.elements.brandName.placeholder = settings.meta.guildName || 'Server name';
   $('[data-color-pick]', f).value = v.embedColor;
   f.querySelector('[data-saved]').textContent = '';
   renderTodo();
 }
+
+// Live preview of the channel name template (same rules as the bot).
+function namePreview() {
+  const f = $('#general-form');
+  const slug = (x) => String(x).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 20);
+  const typeName = settings.types[0]?.name || 'support';
+  const out = (f.elements.channelNameTemplate.value.trim() || '{type}-{number}')
+    .replace(/\{type\}/g, slug(typeName)).replace(/\{number\}/g, '0042').replace(/\{user\}/g, 'alex')
+    .toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/-{2,}/g, '-').replace(/^-|-$/g, '');
+  $('[data-name-preview]', f).textContent = `#${out.slice(0, 100)}`;
+}
+$('#general-form').elements.channelNameTemplate.addEventListener('input', namePreview);
 
 $('#general-form [data-color-pick]').oninput = (e) => { $('#general-form').elements.embedColor.value = e.target.value; };
 $('#general-form').elements.embedColor.oninput = (e) => {
@@ -991,8 +1005,9 @@ $('#general-form').onsubmit = async (e) => {
     body[k] = r.id;
   }
   body.brandName = F.brandName.value.trim() || null;
-  for (const k of ['maxOpen', 'closeDelaySeconds', 'autoCloseHours', 'autoCloseGraceHours']) body[k] = Number(F[k].value);
-  for (const k of ['dmOnClose', 'ratings']) body[k] = F[k].checked;
+  for (const k of ['maxOpen', 'closeDelaySeconds', 'autoCloseHours', 'autoCloseGraceHours', 'remindAfterMinutes']) body[k] = Number(F[k].value);
+  for (const k of ['dmOnClose', 'dmTranscript', 'ratings']) body[k] = F[k].checked;
+  body.channelNameTemplate = F.channelNameTemplate.value.trim() || null;
   for (const k of ['embedColor', 'panelTitle', 'panelDescription', 'defaultQuestion']) body[k] = F[k].value.trim() || null; // empty = default
   body.welcomeMessage = F.welcomeMessage.value.trim(); // empty = no line
   const btn = e.target.querySelector('button[type=submit]');
@@ -1555,3 +1570,72 @@ function connectEvents() {
 setInterval(() => { if (state.tickets.length) renderList(); }, 60_000);
 
 boot();
+
+
+// ---- System: health, backups, audit log ----
+const fmtBytes = (n) => (n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
+const fmtUptime = (sec) => {
+  const d = Math.floor(sec / 86400); const h = Math.floor((sec % 86400) / 3600); const m = Math.floor((sec % 3600) / 60);
+  return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`;
+};
+const AUDIT_LABEL = {
+  'settings.update': 'changed settings', 'type.create': 'created ticket type', 'type.update': 'edited ticket type', 'type.move': 'reordered ticket type',
+  'type.delete': 'deleted ticket type', 'panel.create': 'posted panel', 'panel.update': 'edited panel', 'panel.delete': 'deleted panel',
+  'snippet.create': 'created saved reply', 'snippet.update': 'edited saved reply', 'snippet.delete': 'deleted saved reply',
+  'blacklist.add': 'blocked', 'blacklist.remove': 'unblocked', 'backup.download': 'downloaded a database backup',
+};
+const TYPE_FIELD_LABEL = {
+  name: 'Name', emoji: 'Emoji', description: 'Description', role_ids: 'Roles', user_ids: 'People', category_id: 'Category',
+  log_channel_id: 'Transcript channel', style: 'Button colour', enabled: 'Enabled', questions: 'Form questions', direction: 'Moved', reason: 'Reason', channel: 'Channel',
+};
+const auditVal = (v) => {
+  if (v === null || v === undefined || v === '') return '—';
+  if (Array.isArray(v)) return v.length ? (typeof v[0] === 'object' ? `${v.length} item${v.length === 1 ? '' : 's'}` : v.join(', ')) : 'none';
+  if (typeof v === 'boolean') return v ? 'on' : 'off';
+  const str = String(v);
+  return str.length > 60 ? `${str.slice(0, 60)}…` : str;
+};
+function auditRow(e) {
+  const changes = e.detail && !Array.isArray(e.detail) ? Object.entries(e.detail) : [];
+  const label = (k) => (e.action === 'settings.update' ? settings.fields?.[k]?.label : TYPE_FIELD_LABEL[k]) || k;
+  const lines = changes.map(([k, v]) => (Array.isArray(v) && v.length === 2
+    ? `<div class="audit-change"><span>${esc(label(k))}:</span> ${esc(auditVal(v[0]))} → <b>${esc(auditVal(v[1]))}</b></div>`
+    : `<div class="audit-change"><span>${esc(label(k))}:</span> ${esc(auditVal(v))}</div>`)).join('');
+  return `<li><div class="row-main">
+      <div><b>${esc(e.actor_name || 'System')}</b> ${esc(AUDIT_LABEL[e.action] || e.action)}${e.target && e.action !== 'settings.update' ? ` <b>${esc(e.target)}</b>` : ''}</div>
+      ${lines}
+    </div><time class="hint" title="${esc(new Date(e.at).toLocaleString())}">${esc(fmtDate(e.at))}</time></li>`;
+}
+let auditOldest = null;
+async function loadAudit(more = false) {
+  const r = await api(`/api/admin/audit${more && auditOldest ? `?before=${auditOldest}` : ''}`);
+  const html = r.entries.map(auditRow).join('');
+  if (more) $('#audit').insertAdjacentHTML('beforeend', html);
+  else $('#audit').innerHTML = html || '<li class="empty-row">No changes recorded yet.</li>';
+  if (r.entries.length) auditOldest = r.entries.at(-1).id;
+  $('#audit-more').hidden = r.entries.length < 50;
+}
+async function renderSystem() {
+  let s;
+  try { s = await api('/api/admin/system'); } catch (e) { toast(e.message); return; }
+  const d = s.discord || {};
+  const tile = (label, value, sub = '', cls = '') => `<div class="sheet sys-tile ${cls}"><span class="hint">${label}</span><b>${value}</b>${sub ? `<span class="hint">${sub}</span>` : ''}</div>`;
+  $('#sys-status').innerHTML = [
+    tile('Discord', d.ready ? 'Connected' : 'Offline', d.ready ? `${esc(d.tag || '')}${d.ping >= 0 ? ` · ${d.ping} ms` : ''}` : esc(d.error || 'Connecting…'), d.ready ? 'ok' : 'bad'),
+    tile('Server', esc(d.guild || '—'), d.members != null ? `${d.members} members` : ''),
+    tile('Tickets', `${s.db.open} open`, `${s.db.tickets} total · ${s.db.messages} messages`),
+    tile('Database', fmtBytes(s.db.size), 'SQLite (WAL)'),
+    tile('Uptime', fmtUptime(s.uptime), `since ${esc(fmtDate(s.startedAt))}`),
+    tile('Version', `v${esc(s.version)}`, `Node ${esc(s.node)}`),
+  ].join('');
+  const b = s.backups;
+  $('#sys-backup-hint').innerHTML = b.keep
+    ? `A snapshot is saved once a day to <code>${esc(b.dir)}</code>; the newest ${b.keep} are kept.${b.last.error ? ` <span class="chip warn">Last attempt failed: ${esc(b.last.error)}</span>` : ''} Downloads hold every transcript, so keep them private.`
+    : 'Daily backups are off (<code>BACKUP_KEEP=0</code> in .env). You can still download one here.';
+  $('#sys-backup-list').innerHTML = b.files.length
+    ? b.files.map((f) => `<li><div class="row-main"><code>${esc(f.name)}</code></div><span class="hint">${fmtBytes(f.size)} · ${esc(fmtDate(f.at))}</span></li>`).join('')
+    : `<li class="empty-row">${b.keep ? 'The first backup is written about a minute after the bot starts.' : 'No backups.'}</li>`;
+  await loadAudit().catch((e) => toast(e.message));
+}
+$('#sys-refresh').onclick = () => renderSystem();
+$('#audit-more').onclick = () => loadAudit(true).catch((e) => toast(e.message));

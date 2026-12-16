@@ -19,6 +19,10 @@ const DEFS = {
   embedColor:         { type: 'color', default: '#85a16b', env: 'EMBED_COLOR', label: 'Embed colour' },
   ratings:            { type: 'bool', default: true, env: 'ASK_FOR_RATING', label: 'Ask for a rating when a ticket closes' },
   dmOnClose:          { type: 'bool', default: true, label: 'DM the opener a summary when a ticket closes' },
+  dmTranscript:       { type: 'bool', default: false, label: 'Attach the transcript to that DM', help: 'Internal notes are never included.' },
+  remindAfterMinutes: { type: 'int', min: 0, max: 1440, default: 0, label: 'Remind the team about unanswered tickets after (minutes)', help: '0 = off. Pings the type\'s roles and people once if nobody on staff has replied or claimed.' },
+  channelNameTemplate:{ type: 'text', max: 60, default: '{type}-{number}', label: 'Ticket channel name', help: 'Placeholders: {type}, {number}, {user}. Must include {number}.',
+    check: (v) => (v.includes('{number}') ? null : 'must include {number}') },
   closeDelaySeconds:  { type: 'int', min: 0, max: 60, default: 5, label: 'Seconds before a closed ticket channel is deleted' },
   autoCloseHours:     { type: 'int', min: 0, max: 720, default: 0, env: 'AUTO_CLOSE_HOURS', label: 'Inactivity warning after (hours)', help: '0 = never auto-close.' },
   autoCloseGraceHours:{ type: 'int', min: 1, max: 720, default: 24, env: 'AUTO_CLOSE_GRACE_HOURS', label: 'Close this many hours after the warning' },
@@ -61,6 +65,8 @@ function coerce(key, raw) {
     default: {
       const v = String(raw).trim();
       if (v.length > d.max) return { error: `${d.label} must be ${d.max} characters or fewer` };
+      const bad = v && d.check?.(v);
+      if (bad) return { error: `${d.label} ${bad}` };
       return { value: v || (d.allowEmpty ? '' : undefined) };
     }
   }

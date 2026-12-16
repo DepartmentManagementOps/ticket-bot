@@ -27,6 +27,9 @@ A Discord ticket bot with a fast web dashboard where staff can see, reply to, cl
 - There is no setup command — all setup is on the dashboard
 - Every message is saved, and **edits and deletes are mirrored** into the transcript (deleted messages are kept, struck through)
 - On close: summary + a **self-contained HTML transcript file** go to the type's transcript channel, or the default one (so the record survives without the dashboard), and the opener gets a DM with **1–5 star rating** buttons
+- Optional **reminders**: if a ticket sits unclaimed with no staff reply for a set number of minutes, its team is pinged once more
+- **Channel names** from a template: `{type}-{number}` by default, or e.g. `{user}-{number}`
+- Optional **transcript in the opener's DM** (internal notes are never included)
 - Optional **inactivity auto-close**: warns after a set number of quiet hours, then closes after a grace period unless someone replies
 - Tracks **first response time**, claim time and who closed each ticket, for analytics
 - Bot status shows how many tickets are open
@@ -42,6 +45,14 @@ A Discord ticket bot with a fast web dashboard where staff can see, reply to, cl
 - **Analytics**: opened and closed per day, average first response and time to close, ratings, tickets by type, busiest hours, and a staff table (replies, notes, claims, closes) for 7 / 14 / 30 / 90 days
 - Unread markers, desktop notifications for new tickets, drafts kept per ticket, keyboard shortcuts (`/` search, `J`/`K` next/previous, `R` reply, `N` note, `Esc` back)
 - Auto / Light / Dark theme switch; works on phones (single-pane layout)
+
+**Built to run unattended**
+- **Daily database backups**, rotated (14 days by default), plus a one-click download on the dashboard
+- **Audit log**: every change in Settings (settings, ticket types, panels, saved replies, blacklist, backup downloads) with who, when, and old → new values
+- **System tab**: Discord connection and latency, server, ticket and message counts, database size, uptime and version
+- `/healthz` for uptime monitors (503 if the database is unusable), a Docker `HEALTHCHECK`, and a hardened systemd unit in `deploy/`
+- If Discord login fails, the dashboard stays up, shows why, and the bot retries every minute
+- Tested: `npm test` covers settings, ticket types, panels, access rules, ticket commands, reminders, closing, the web API (auth, CSRF, admin checks, audit) and backups; GitHub Actions runs it on every push
 
 **Why it's fast:** SQLite in WAL mode with indexes and prepared statements, push updates instead of polling, gzip, long-cached fonts and images, vanilla JS with no framework or build step.
 
@@ -66,7 +77,7 @@ A Discord ticket bot with a fast web dashboard where staff can see, reply to, cl
 Turn on Developer Mode (User Settings → Advanced), then right-click your server → *Copy ID* (`GUILD_ID`). Roles, channels and people are set later on the dashboard (pick from a list or paste an ID).
 
 ### 3. Configure & run
-Requires Node.js 18.17+ (20 or 22 recommended).
+Requires Node.js 20+ (22 or 24 recommended).
 ```bash
 cp .env.example .env     # fill in the values
 npm install
@@ -131,8 +142,27 @@ Tip: an Oracle instance keeps its public IP unless you delete it. If the IP ever
   location / { proxy_pass http://127.0.0.1:3000; proxy_set_header Host $host;
                proxy_set_header X-Forwarded-Proto $scheme; proxy_buffering off; proxy_read_timeout 1h; }
   ```
-- Docker: `docker build -t ticket-bot . && docker run -d --env-file .env -v $PWD/data:/app/data -p 3000:3000 ticket-bot`
-- Back up by copying `data/tickets.db`.
+- **systemd** (recommended on a VPS): copy `deploy/ticket-bot.service` to `/etc/systemd/system/`, check `User` and `WorkingDirectory`, then
+  ```bash
+  sudo systemctl daemon-reload && sudo systemctl enable --now ticket-bot
+  ```
+  Logs: `journalctl -u ticket-bot -f`. Update: `git pull && npm ci --omit=dev && sudo systemctl restart ticket-bot`.
+- Docker: `docker build -t ticket-bot . && docker run -d --env-file .env -v $PWD/data:/app/data -p 3000:3000 ticket-bot` (runs as a non-root user, with a health check).
+- Point an uptime monitor (e.g. UptimeRobot) at `BASE_URL/healthz`.
+
+## Backups
+- A consistent snapshot of the database is written once a day to `data/backups/` (`tickets-YYYY-MM-DD.db`). The newest `BACKUP_KEEP` (default 14) are kept; `BACKUP_KEEP=0` turns this off. Set `BACKUP_DIR` to put them on another disk.
+- **Settings → System → Download a backup now** gives you a fresh copy at any time.
+- To restore: stop the bot, replace `data/tickets.db` with a backup (and delete `tickets.db-wal` / `tickets.db-shm` if present), start the bot.
+- Backups contain every transcript: keep them private.
+
+## Development
+```bash
+npm run dev     # restart on file changes
+npm run lint    # syntax-check every file
+npm test        # the test suite (no Discord connection needed)
+npm run check   # check your real server's setup (token, intents, roles, channels)
+```
 
 ## Project layout
 ```
@@ -144,9 +174,13 @@ src/settings.js  bot settings stored in the database (edited on the dashboard)
 src/types.js   ticket type rules, used by the dashboard API
 src/panels.js  panel rules (look, style, which types)
 src/access.js  who can see/handle which ticket types
+src/audit.js   audit log of changes made in Settings
+src/backup.js  daily database backups and on-demand snapshots
 src/transcript.js  standalone HTML transcripts (log channel + download)
 src/bus.js     in-process event bus (bot → browsers)
 public/        dashboard (index.html, app.js, style.css, theme.js)
+test/          npm test (node:test, no extra dependencies)
+deploy/        systemd unit
 public/assets/ fonts (Schola, Instrument Sans, Plex Mono — licences included) and the seal
 ```
 
@@ -155,4 +189,4 @@ public/assets/ fonts (Schola, Instrument Sans, Plex Mono — licences included) 
 - The bot is built for one server (`GUILD_ID`). Slash commands are registered to that server on start, so they show up instantly.
 - Message edits and deletes are mirrored while the ticket is open. A deleted message stays in the transcript, struck through.
 - To use your own logo, replace `public/assets/img/seal.png` (and `touch-icon.png`); set the brand name and embed colour in Settings → General.
-- Health check: `GET /healthz` returns `{ ok, discord }`.
+- Health check: `GET /healthz` returns `{ ok, version, uptime, db, discord }` (status 503 if the database is unusable).

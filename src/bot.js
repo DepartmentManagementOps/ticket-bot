@@ -32,7 +32,15 @@ const client = new Client({
 const openByChannel = new Map();
 
 const slug = (s) => String(s || 'ticket').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 20) || 'ticket';
-const channelName = (type, id) => `${slug(type?.name)}-${String(id).padStart(4, '0')}`;
+// Channel name from the template setting: {type}, {number}, {user}. Discord allows lowercase letters, digits, - and _.
+function channelName(type, id, userName) {
+  const name = String(S().channelNameTemplate || '{type}-{number}')
+    .replace(/\{type\}/g, slug(type?.name))
+    .replace(/\{number\}/g, String(id).padStart(4, '0'))
+    .replace(/\{user\}/g, slug(userName || 'user'))
+    .toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/-{2,}/g, '-').replace(/^-|-$/g, '');
+  return name.slice(0, 100) || `ticket-${id}`;
+}
 const transcriptUrl = (id) => `${cfg.baseUrl}/#/t/${id}`;
 const displayName = (u) => u.globalName || u.username;
 const guild = () => client.guilds.cache.get(cfg.guildId);
@@ -281,9 +289,13 @@ client.once(Events.ClientReady, async (c) => {
   }
   refreshPanels().catch((err) => console.error('Panel refresh failed:', err.message));
   updatePresence();
-  // The sweep checks the inactivity setting each run, so turning it on/off needs no restart.
-  setInterval(() => sweepInactive().catch((e) => console.error('Inactivity sweep failed:', e.message)), 10 * 60_000).unref();
-  sweepInactive().catch(() => {});
+  // The sweeps read their settings on every run, so turning them on or off needs no restart.
+  const sweep = () => {
+    remindUnanswered().catch((e) => console.error('Reminder sweep failed:', e.message));
+    sweepInactive().catch((e) => console.error('Inactivity sweep failed:', e.message));
+  };
+  setInterval(sweep, 60_000).unref();
+  sweep();
   const n = getTypes().length;
   console.log(`Bot ready as ${c.user.tag} — ${openByChannel.size} open tickets, ${n} ticket types`);
   if (!n) console.log('No ticket types yet: create them on the dashboard → Settings → Ticket types.');
@@ -366,7 +378,7 @@ async function createTicket(interaction, type, subject, answers) {
   let channel;
   try {
     channel = await g.channels.create({
-      name: channelName(type, id),
+      name: channelName(type, id, user.username),
       type: ChannelType.GuildText,
       parent: parentId || undefined,
       topic: `${type.name} ticket #${id} · ${user.username} · ${subject}`.slice(0, 1024),
@@ -480,7 +492,7 @@ async function transferTicket(ticketId, staff, typeId) {
     for (const u of oldUsers) if (!newUsers.includes(u)) await channel.permissionOverwrites.delete(u).catch(() => {});
     for (const u of newUsers) await channel.permissionOverwrites.edit(u, allow).catch(() => {});
     const parentId = categoryFor(type, g);
-    await channel.edit({ name: channelName(type, t.id), ...(parentId && parentId !== channel.parentId ? { parent: parentId, lockPermissions: false } : {}) }).catch(() => {});
+    await channel.edit({ name: channelName(type, t.id, t.user_name), ...(parentId && parentId !== channel.parentId ? { parent: parentId, lockPermissions: false } : {}) }).catch(() => {});
   }
   q.setType.run({ id: ticketId, type_id: type.id, type_name: type.name });
   q.unclaim.run(ticketId);
@@ -527,7 +539,7 @@ async function closeTicket(ticketId, closer, reason = null) {
     .setDescription(`[View transcript](${transcriptUrl(ticketId)})`)
     .setTimestamp();
 
-  const { closeDelaySeconds: delay, ratings, dmOnClose } = S();
+  const { closeDelaySeconds: delay, ratings, dmOnClose, dmTranscript } = S();
   // Transcripts go to the ticket type's own channel if it has one, else the default log channel.
   const logChannelId = getType(t.type_id)?.log_channel_id || S().logChannelId;
   const channel = await channelOf(t);
@@ -547,6 +559,10 @@ async function closeTicket(ticketId, closer, reason = null) {
   // DM the opener (DMs may be closed). Offer a rating unless they closed it as staff.
   if (!dmOnClose && !ratings) return true;
   const dm = { embeds: dmOnClose ? [summary] : [] };
+  if (dmOnClose && dmTranscript) {
+    const html = renderTranscript(closed, q.messages.all(ticketId), { includeNotes: false, brand: brandName() });
+    dm.files = [new AttachmentBuilder(Buffer.from(html, 'utf8'), { name: `ticket-${String(ticketId).padStart(4, '0')}.html` })];
+  }
   if (ratings) {
     dm.content = 'How did we do? Your rating helps the team improve.';
     dm.components = [new ActionRowBuilder().addComponents([1, 2, 3, 4, 5].map((n) =>
@@ -611,6 +627,29 @@ async function sweepInactive() {
       await closeTicket(t.id, { id: null, name: 'System' }, 'Closed for inactivity');
     }
   }
+}
+
+// ---------- Reminders ----------
+// Ping the type's team once when a ticket has waited this long with no staff reply and no claim.
+async function remindUnanswered(now = Date.now()) {
+  const mins = S().remindAfterMinutes;
+  if (!mins) return 0;
+  let n = 0;
+  for (const t of q.remindCandidates.all(cfg.guildId, now - mins * 60_000)) {
+    q.setReminded.run(now, t.id);
+    const type = getType(t.type_id);
+    const roles = guild() ? pingRolesFor(type) : [];
+    const users = usersForType(type).filter((u) => u !== t.user_id);
+    logSystem(t.id, `Unanswered for ${mins} min — team reminded`);
+    const ch = await channelOf(t);
+    await ch?.send({
+      content: [...roles.map((r) => `<@&${r}>`), ...users.map((u) => `<@${u}>`)].join(' ') || undefined,
+      ...notice(`⏳ This ticket has been waiting **${fmtDur(now - t.created_at)}** without a reply. Can someone pick it up?`, 0xc9a227),
+      allowedMentions: { roles, users },
+    }).catch(() => {});
+    n += 1;
+  }
+  return n;
 }
 
 // ---------- Stats ----------
@@ -922,8 +961,14 @@ client.on(Events.ChannelDelete, (ch) => {
 
 client.on(Events.Error, (err) => console.error('Discord client error:', err.message));
 
+// For the dashboard's System tab.
+const health = () => ({
+  ready: client.isReady(), ping: client.isReady() ? client.ws.ping : null, tag: client.user?.tag || null,
+  guild: guild()?.name || null, members: guild()?.memberCount ?? null, openTickets: openByChannel.size, error: module.exports.status.error,
+});
+
 module.exports = {
-  client,
+  client, health, remindUnanswered, channelName,
   status: { error: null }, // last Discord login error, shown on the dashboard
   start: () => client.login(cfg.token),
   isReady: () => client.isReady(),

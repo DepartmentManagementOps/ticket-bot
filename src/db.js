@@ -103,6 +103,7 @@ addColumns('tickets', {
   rated_at: 'INTEGER',
   stale_warned_at: 'INTEGER',
   answers: 'TEXT', // JSON [{q, a}] from the opening form
+  reminded_at: 'INTEGER', // when the team was reminded about this unanswered ticket
 });
 addColumns('messages', {
   is_note: 'INTEGER NOT NULL DEFAULT 0', // internal staff note: dashboard only, never sent to Discord
@@ -154,6 +155,10 @@ const q = {
   setType: db.prepare(`UPDATE tickets SET type_id = @type_id, type_name = @type_name WHERE id = @id AND status = 'open'`),
   setFirstResponse: db.prepare(`UPDATE tickets SET first_response_at = ? WHERE id = ? AND first_response_at IS NULL`),
   setStaleWarned: db.prepare(`UPDATE tickets SET stale_warned_at = ? WHERE id = ?`),
+  remindCandidates: db.prepare(`
+    SELECT * FROM tickets WHERE guild_id = ? AND status = 'open' AND first_response_at IS NULL AND claimed_by IS NULL
+      AND reminded_at IS NULL AND created_at < ?`),
+  setReminded: db.prepare(`UPDATE tickets SET reminded_at = ? WHERE id = ?`),
   staleCandidates: db.prepare(`SELECT * FROM tickets WHERE guild_id = ? AND status = 'open' AND last_activity < ?`),
   rate: db.prepare(`UPDATE tickets SET rating = ?, rated_at = ? WHERE id = ? AND user_id = ? AND status = 'closed' AND rating IS NULL`),
   close: db.prepare(`

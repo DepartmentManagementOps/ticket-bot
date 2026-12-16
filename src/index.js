@@ -1,8 +1,12 @@
+const { version } = require('../package.json');
 const bot = require('./bot');
 const startWeb = require('./web');
+const backup = require('./backup');
 const { db } = require('./db');
 
+console.log(`Ticket bot v${version} on Node ${process.version}`);
 const server = startWeb(bot);
+backup.start();
 
 // If Discord login fails, keep the dashboard up (it shows the reason) and try again every minute,
 // instead of exiting and leaving a blank page in the browser.

@@ -11,6 +11,11 @@ const types = require('./types');
 const panels = require('./panels');
 const { db, q, prep, getTypes, getType, PRIORITIES } = require('./db');
 const { renderTranscript } = require('./transcript');
+const audit = require('./audit');
+const backup = require('./backup');
+const fs = require('fs');
+const { version } = require('../package.json');
+const STARTED = Date.now();
 
 const SNOWFLAKE = /^\d{17,20}$/;
 const PRIORITY_RANK = `CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END`;
@@ -36,12 +41,18 @@ module.exports = function startWeb(bot) {
   app.use((req, res, next) => {
     res.set({
       'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin',
+      ...(req.secure ? { 'Strict-Transport-Security': 'max-age=15552000' } : {}),
       'Content-Security-Policy': "default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
     });
     next();
   });
 
-  app.get('/healthz', (req, res) => res.json({ ok: true, discord: bot.isReady(), discordError: bot.status?.error || null }));
+  // For uptime monitors and systemd/Docker health checks: 503 if the database is unusable.
+  app.get('/healthz', (req, res) => {
+    let dbOk = true;
+    try { db.prepare('SELECT 1').get(); } catch { dbOk = false; }
+    res.status(dbOk ? 200 : 503).json({ ok: dbOk, version, uptime: Math.round((Date.now() - STARTED) / 1000), db: dbOk, discord: bot.isReady(), discordError: bot.status?.error || null });
+  });
   app.get('/api/config', (req, res) => res.json({ brandName: bot.brandName(), discord: bot.isReady(), discordError: bot.status?.error || null }));
 
   // ---------- Discord OAuth2 login ----------
@@ -96,6 +107,10 @@ module.exports = function startWeb(bot) {
   const staff = (req, res, next) => (req.isStaff ? next() : res.status(403).json({ error: 'Staff only' }));
   // CSRF guard: browsers can't send this header cross-site without CORS preflight.
   const csrf = (req, res, next) => (req.get('x-requested-with') === 'fetch' ? next() : res.status(403).json({ error: 'Bad request' }));
+
+  const log = (req, action, target, detail) => {
+    try { audit.record(req.user, action, target, detail && Object.keys(detail).length ? detail : null); } catch (err) { console.error('Audit write failed:', err.message); }
+  };
 
   // Per-user write limit: 40 actions a minute is plenty for a human, and stops a stuck script.
   const buckets = new Map();
@@ -345,6 +360,7 @@ module.exports = function startWeb(bot) {
     if (error) return res.status(400).json({ error });
     if (q.snippetByName.get(row.name)) return res.status(409).json({ error: 'A saved reply with that name already exists' });
     const id = Number(q.insertSnippet.run({ ...row, updated_by: req.user.name, updated_at: Date.now() }).lastInsertRowid);
+    log(req, 'snippet.create', row.name);
     res.json({ snippet: q.getSnippet.get(id) });
   });
   app.put('/api/snippets/:id', csrf, auth, admin, (req, res) => {
@@ -354,10 +370,16 @@ module.exports = function startWeb(bot) {
     if (error) return res.status(400).json({ error });
     const clash = q.snippetByName.get(row.name);
     if (clash && clash.id !== id) return res.status(409).json({ error: 'A saved reply with that name already exists' });
+    const before = q.getSnippet.get(id);
     q.updateSnippet.run({ ...row, id, updated_by: req.user.name, updated_at: Date.now() });
+    log(req, 'snippet.update', row.name, audit.diff(before, row));
     res.json({ snippet: q.getSnippet.get(id) });
   });
-  app.delete('/api/snippets/:id', csrf, auth, admin, (req, res) => { q.deleteSnippet.run(Number(req.params.id)); res.json({ ok: true }); });
+  app.delete('/api/snippets/:id', csrf, auth, admin, (req, res) => {
+    const sn = q.getSnippet.get(Number(req.params.id));
+    if (sn) { q.deleteSnippet.run(sn.id); log(req, 'snippet.delete', sn.name); }
+    res.json({ ok: true });
+  });
 
   // ---------- Blacklist ----------
   app.get('/api/admin/blacklist', auth, admin, (req, res) => res.json({ entries: q.listBlacklist.all() }));
@@ -365,10 +387,16 @@ module.exports = function startWeb(bot) {
     const userId = String(req.body?.user_id || '').trim();
     if (!SNOWFLAKE.test(userId)) return res.status(400).json({ error: 'Enter a Discord user ID' });
     const u = await bot.lookupUser(userId);
-    q.addBlacklist.run({ user_id: userId, user_name: u?.name || req.body?.user_name || null, reason: String(req.body?.reason || '').slice(0, 200) || null, added_by: req.user.name, created_at: Date.now() });
+    const reason = String(req.body?.reason || '').slice(0, 200) || null;
+    q.addBlacklist.run({ user_id: userId, user_name: u?.name || req.body?.user_name || null, reason, added_by: req.user.name, created_at: Date.now() });
+    log(req, 'blacklist.add', `${u?.name || 'user'} (${userId})`, reason ? { reason } : null);
     res.json({ ok: true });
   }));
-  app.delete('/api/admin/blacklist/:userId', csrf, auth, admin, (req, res) => { q.removeBlacklist.run(String(req.params.userId)); res.json({ ok: true }); });
+  app.delete('/api/admin/blacklist/:userId', csrf, auth, admin, (req, res) => {
+    const e = q.getBlacklist.get(String(req.params.userId));
+    if (e) { q.removeBlacklist.run(e.user_id); log(req, 'blacklist.remove', `${e.user_name || 'user'} (${e.user_id})`); }
+    res.json({ ok: true });
+  });
 
   // ---------- Admin: general settings ----------
   // Panels re-render on their own after a change.
@@ -376,8 +404,11 @@ module.exports = function startWeb(bot) {
 
   app.put('/api/admin/settings', csrf, auth, admin, (req, res) => {
     const patch = req.body && typeof req.body === 'object' ? req.body : {};
+    const before = settings.get();
     const r = settings.update(patch);
     if (r.error) return res.status(400).json({ error: r.error });
+    const changed = audit.diff(before, r.values, Object.keys(patch));
+    if (Object.keys(changed).length) log(req, 'settings.update', Object.keys(changed).map((k) => settings.DEFS[k]?.label || k).join(', '), changed);
     res.json({ values: r.values, brandName: bot.brandName() });
   });
 
@@ -401,16 +432,30 @@ module.exports = function startWeb(bot) {
   });
 
   const typeResult = (res, r) => (r.error ? res.status(r.status || 400).json({ error: r.error }) : res.json({ type: r.type }));
-  app.post('/api/admin/types', csrf, auth, admin, (req, res) => typeResult(res, types.createType(req.body || {})));
-  app.put('/api/admin/types/:id', csrf, auth, admin, (req, res) => typeResult(res, types.updateType(Number(req.params.id), req.body || {})));
+  const TYPE_FIELDS = ['name', 'emoji', 'description', 'role_ids', 'user_ids', 'category_id', 'log_channel_id', 'style', 'enabled', 'questions'];
+  app.post('/api/admin/types', csrf, auth, admin, (req, res) => {
+    const r = types.createType(req.body || {});
+    if (r.type) log(req, 'type.create', r.type.name);
+    typeResult(res, r);
+  });
+  app.put('/api/admin/types/:id', csrf, auth, admin, (req, res) => {
+    const before = getType(Number(req.params.id));
+    const r = types.updateType(Number(req.params.id), req.body || {});
+    if (r.type) log(req, 'type.update', r.type.name, audit.diff(before, r.type, TYPE_FIELDS));
+    typeResult(res, r);
+  });
 
   app.post('/api/admin/types/:id/move', csrf, auth, admin, (req, res) => {
-    types.moveType(Number(req.params.id), req.body?.dir === 'up' ? 'up' : 'down');
+    const dir = req.body?.dir === 'up' ? 'up' : 'down';
+    types.moveType(Number(req.params.id), dir);
+    log(req, 'type.move', getType(Number(req.params.id))?.name, { direction: dir });
     res.json({ ok: true });
   });
 
   app.delete('/api/admin/types/:id', csrf, auth, admin, (req, res) => {
+    const t = getType(Number(req.params.id));
     types.deleteType(Number(req.params.id));
+    if (t) log(req, 'type.delete', t.name);
     res.json({ ok: true });
   });
 
@@ -422,7 +467,9 @@ module.exports = function startWeb(bot) {
     const { row, error } = panels.validate(req.body || {});
     if (error) return res.status(400).json({ error });
     try {
-      res.json({ panel: await bot.postPanel(channelId, row) });
+      const panel = await bot.postPanel(channelId, row);
+      log(req, 'panel.create', row.title || 'Panel', { channel: channelId });
+      res.json({ panel });
     } catch (err) {
       res.status(502).json({ error: `Discord error: ${err.message}` });
     }
@@ -434,6 +481,7 @@ module.exports = function startWeb(bot) {
     try {
       const panel = await bot.updatePanel(String(req.params.messageId), row);
       if (!panel) return res.status(404).json({ error: 'Panel not found' });
+      log(req, 'panel.update', row.title || 'Panel');
       res.json({ panel });
     } catch (err) {
       res.status(502).json({ error: `Discord error: ${err.message}` });
@@ -441,8 +489,36 @@ module.exports = function startWeb(bot) {
   }));
 
   app.delete('/api/admin/panels/:messageId', csrf, auth, admin, wrap(async (req, res) => {
+    const p = q.getPanel.get(String(req.params.messageId));
     await bot.deletePanel(String(req.params.messageId));
+    if (p) log(req, 'panel.delete', p.title || 'Panel');
     res.json({ ok: true });
+  }));
+
+  // ---------- Admin: system, backups, audit log ----------
+  app.get('/api/admin/system', auth, admin, (req, res) => {
+    const file = path.resolve(cfg.dbPath);
+    const size = (f) => { try { return fs.statSync(f).size; } catch { return 0; } };
+    const counts = db.prepare(`SELECT COUNT(*) AS total, COALESCE(SUM(status = 'open'), 0) AS open FROM tickets WHERE guild_id = ?`).get(cfg.guildId);
+    res.json({
+      version, node: process.version, startedAt: STARTED, uptime: Math.round((Date.now() - STARTED) / 1000),
+      discord: bot.health ? bot.health() : { ready: bot.isReady() },
+      db: { size: size(file) + size(`${file}-wal`), tickets: counts.total, open: counts.open, messages: db.prepare('SELECT COUNT(*) AS n FROM messages').get().n },
+      backups: backup.status(),
+    });
+  });
+
+  app.get('/api/admin/audit', auth, admin, (req, res) => {
+    const before = Number(req.query.before) || undefined;
+    res.json({ entries: audit.list({ before, limit: 50 }) });
+  });
+
+  // A fresh, consistent copy of the database. Keep it private: it holds every transcript.
+  app.get('/api/admin/backup', auth, admin, wrap(async (req, res) => {
+    const file = await backup.forDownload();
+    log(req, 'backup.download');
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+    res.download(file, `tickets-backup-${stamp}.db`, () => fs.rm(file, { force: true }, () => {}));
   }));
 
   // ---------- Live updates (Server-Sent Events) ----------

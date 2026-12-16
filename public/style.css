@@ -564,3 +564,15 @@ input[type=checkbox] { accent-color: var(--sage-ink); width: 15px; height: 15px;
 .people-results button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border: 0; background: none; text-align: left; cursor: pointer; color: inherit; font: inherit; }
 .people-results button:hover, .people-results button:focus { background: var(--sage-wash, #eef3ea); }
 .people-results img { width: 22px; height: 22px; border-radius: 50%; }
+
+/* System tab */
+.sys-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; margin: 14px 0 18px; }
+.sys-tile { display: grid; gap: 4px; padding: 12px 14px; }
+.sys-tile b { font-size: 1.15rem; }
+.sys-tile.ok b { color: var(--sage-ink); }
+.sys-tile.bad b { color: #b0483a; }
+.sys-backups .block-h { margin-bottom: 6px; }
+.ledger.compact > li { padding: 6px 0; }
+.ledger.audit > li { align-items: flex-start; }
+.audit-change { font-size: .86rem; color: var(--muted); margin-top: 2px; }
+.audit-change code { font-size: .8rem; }

@@ -197,6 +197,7 @@
               <button type="button" data-tab="panels">Panels</button>
               <button type="button" data-tab="snippets">Saved replies</button>
               <button type="button" data-tab="blacklist">Blacklist</button>
+              <button type="button" data-tab="system">System</button>
             </div>
           </header>
 
@@ -215,12 +216,17 @@
                   <label>Default transcript channel <input name="logChannelId" class="field" list="dl-channels" data-pick="channel" placeholder="Pick a channel or paste its ID — empty = none" autocomplete="off">
                     <span class="hint">Closed-ticket summaries and transcripts, for types without their own channel.</span></label>
                   <label>Open tickets per user <input name="maxOpen" type="number" class="field" min="1" max="25" required></label>
+                  <label>Ticket channel name <input name="channelNameTemplate" class="field" maxlength="60" required placeholder="{type}-{number}">
+                    <span class="hint">Placeholders: <code>{type}</code>, <code>{number}</code>, <code>{user}</code>. Must include <code>{number}</code>. Preview: <b data-name-preview></b></span></label>
+                  <label>Remind the team after (minutes) <input name="remindAfterMinutes" type="number" class="field" min="0" max="1440" required>
+                    <span class="hint">Re-pings the type's roles and people once if a ticket is unclaimed and unanswered. 0 = off.</span></label>
                 </div>
                 <h3>Closing</h3>
                 <div class="grid2">
                   <label>Delete the channel after (seconds) <input name="closeDelaySeconds" type="number" class="field" min="0" max="60" required></label>
                   <div>
                     <label class="check"><input type="checkbox" name="dmOnClose"> DM the opener a summary</label>
+                    <label class="check"><input type="checkbox" name="dmTranscript"> Attach the transcript to that DM (no internal notes)</label>
                     <label class="check"><input type="checkbox" name="ratings"> Ask the opener for a 1–5 star rating</label>
                   </div>
                   <label>Warn about inactivity after (hours) <input name="autoCloseHours" type="number" class="field" min="0" max="720" required>
@@ -274,6 +280,20 @@
                 <div><button class="btn solid" type="submit">Block</button></div>
               </form>
               <ul id="blacklist" class="ledger"></ul>
+            </section>
+
+            <section class="block" data-pane="system" hidden>
+              <div class="block-h"><h2>System</h2><button id="sys-refresh" class="btn" type="button">Refresh</button></div>
+              <p class="hint">Health of the bot and dashboard, database backups, and a record of every settings change.</p>
+              <div id="sys-status" class="sys-grid"></div>
+              <div class="sheet sys-backups">
+                <div class="block-h"><h3>Backups</h3><a id="sys-download" class="btn solid" href="/api/admin/backup" download>Download a backup now</a></div>
+                <p class="hint" id="sys-backup-hint"></p>
+                <ul id="sys-backup-list" class="ledger compact"></ul>
+              </div>
+              <div class="block-h" style="margin-top:22px"><h3>Audit log</h3><span class="hint">Who changed what in Settings</span></div>
+              <ul id="audit" class="ledger audit"></ul>
+              <button id="audit-more" class="linkish" type="button" hidden>Show older</button>
             </section>
           </div>
         </section>
