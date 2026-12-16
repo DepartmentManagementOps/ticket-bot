@@ -2,10 +2,12 @@
 //
 // - Admin: has Manage Server. Can edit ticket types and panels, and sees every ticket.
 // - Head staff: has the head staff role (dashboard → Settings → General). Sees and handles every ticket.
-// - Type staff: has one of a ticket type's roles, or is one of its named people. Handles tickets of that type only.
+// - Type staff: has one of a ticket type's roles, is one of its named people, or matches its roster rule (rank,
+//   roster or department on the DMO Roster, see src/roster.js). Handles tickets of that type only.
 // - Everyone else: sees only their own tickets (read-only transcripts on the dashboard).
 const settings = require('./settings');
 const { getTypes, getType } = require('./db');
+const roster = require('./roster');
 
 const NONE = Object.freeze({ admin: false, all: false, roleIds: [], userId: null });
 
@@ -17,7 +19,8 @@ function fromMember(member, manageGuildFlag) {
   return { admin, all: admin || (!!staffRoleId && roleIds.includes(staffRoleId)), roleIds, userId: member.id };
 }
 
-const handles = (access, type) => type.role_ids.some((r) => access.roleIds.includes(r)) || (!!access.userId && type.user_ids.includes(access.userId));
+const handles = (access, type) => type.role_ids.some((r) => access.roleIds.includes(r))
+  || (!!access.userId && (type.user_ids.includes(access.userId) || roster.matches(type.roster_rule, access.userId)));
 
 // Ticket type ids this access may handle, or null meaning "all".
 function typeIds(access) {

@@ -106,10 +106,26 @@ Upgrading? Just replace the files and restart — the database is migrated autom
 |---|---|---|
 | Admin | **Manage Server** permission | Everything, plus Settings (ticket types, panels, saved replies, blacklist) |
 | Head staff | The head staff role (Settings → General; optional) | See and handle **every** ticket type |
-| Type staff | Has a role assigned to a ticket type, or is one of its named people | See, reply, claim and close tickets **of that type only** — in Discord and on the dashboard |
+| Type staff | Has a role assigned to a ticket type, is one of its named people, or matches its roster rule (rank, roster or department on the DMO Roster) | See, reply, claim and close tickets **of that type only** — in Discord and on the dashboard |
 | Users | Everyone else | Open tickets; read their own transcripts on the dashboard |
 
 If you delete a type, its open tickets stay open and head staff can still handle them. The open-ticket limit counts across all types. A type with no roles or people, when no head staff role is set, is handled by admins only.
+
+## DMO Roster link
+The bot can connect to the DMO Roster site (Cloudflare Pages). Once linked:
+- **Roster card on every ticket**: staff see the opener's rank, roster, departments, LOA, strikes and quota in the ticket's side panel, with a link to their profile. A short card (rank, roster, departments, LOA) is also posted in the new ticket channel; this can be turned off.
+- **Roster access on ticket types**: open a type up to members by lowest rank, roster (Worker, Management, Leadership) and/or department. Matching members can see, reply, claim and close its tickets like the type's roles, and can be pinged too.
+- **Ticket stats on the roster**: each staff member's claimed, closed, replies, open, median first response and rating appear on their roster page (**Activity → Tickets**), updated every 15 minutes.
+
+Members are matched by the Discord account linked to their roster entry. The bot copies the roster every 5 minutes and keeps the last copy if the roster is unreachable. Private subdepartments, notes and punishments are never sent to the bot.
+
+To connect:
+1. Make a secret: `openssl rand -hex 32`.
+2. Bot: add `ROSTER_SECRET=<secret>` to `.env`, then `sudo systemctl restart ticket-bot`.
+3. Roster: Cloudflare → Workers & Pages → the roster → Settings → Variables and Secrets → add a **Secret** `TICKETS_SECRET` with the same value, then redeploy.
+4. Dashboard → Settings → **Roster**: enter the roster's address (e.g. `https://your-roster.pages.dev`), save, and check it shows the member count.
+
+Calls are signed with HMAC-SHA256 over the timestamp, method, path and body, and refused after 5 minutes, so the secret is never sent.
 
 ## Check your server first
 Run this on the server, in the project folder, after `npm ci`:
@@ -178,6 +194,7 @@ src/settings.js  bot settings stored in the database (edited on the dashboard)
 src/types.js   ticket type rules, used by the dashboard API
 src/panels.js  panel rules (look, style, which types)
 src/access.js  who can see/handle which ticket types
+src/roster.js  DMO Roster link: directory sync, roster rules, stats sent back
 src/audit.js   audit log of changes made in Settings
 src/backup.js  daily database backups and on-demand snapshots
 src/transcript.js  standalone HTML transcripts (log channel + download)

@@ -10,6 +10,7 @@ const settings = require('./settings');
 const panels = require('./panels');
 const { q, addMessage, prep, getTypes, getType, PRIORITIES } = require('./db');
 const { renderTranscript } = require('./transcript');
+const roster = require('./roster');
 
 const P = PermissionFlagsBits;
 const S = () => settings.get();
@@ -108,8 +109,12 @@ function pingRolesFor(type) {
   const staff = S().staffRoleId;
   return staff && g.roles.cache.has(staff) ? [staff] : [];
 }
-// Specific people named on a ticket type (dashboard → Ticket types → People): access + ping, like a role.
-const usersForType = (type) => [...new Set(type?.user_ids || [])];
+// People who get a ticket type besides its roles: the people named on it (dashboard → Ticket types → People), and
+// roster members its roster rule matches (rank, roster or department on the DMO Roster; see src/roster.js).
+const usersForType = (type) => [...new Set([...(type?.user_ids || []), ...roster.matching(type?.roster_rule)])];
+// Who is pinged: the named people always; roster-matched people only if the rule says so (at most 40, to fit a message).
+const pingUsersFor = (type) => [...new Set([...(type?.user_ids || []),
+  ...(type?.roster_rule?.ping ? roster.matching(type.roster_rule).slice(0, 40) : [])])];
 
 // Category for new/transferred ticket channels: the type's own, else the default, else none.
 const categoryFor = (type, g = guild()) => [type?.category_id, S().categoryId].find((cid) => cid && g.channels.cache.has(cid)) || null;
@@ -357,6 +362,26 @@ function ticketControls(id) {
 }
 
 // ---------- Ticket actions ----------
+// The opener's roster entry, for the ticket channel. The opener can see the channel, so only what their own
+// profile shows: rank, roster, departments, LOA. Strikes and quota are on the dashboard (staff only).
+function rosterCard(userId) {
+  const m = roster.get(userId);
+  const embed = new EmbedBuilder().setColor(COLOR_OF());
+  if (!m) return embed.setAuthor({ name: 'Roster' }).setDescription('Not on the roster, or their Discord account is not linked to a roster entry.');
+  const fields = [
+    { name: 'Rank', value: m.rank || '—', inline: true },
+    { name: 'Roster', value: m.roster || '—', inline: true },
+    { name: 'Employee №', value: m.emp || '—', inline: true },
+  ];
+  const depts = [...(m.leadership || []).map((r) => `Leadership · ${r}`), ...(m.depts || []).map((d) => `${d.dept} · ${d.title}`)];
+  if (depts.length) fields.push({ name: 'Departments', value: depts.join('\n').slice(0, 1024) });
+  if (m.loa) fields.push({ name: 'On leave', value: `Until ${m.loa.end}`, inline: true });
+  if (m.joined) fields.push({ name: 'Joined', value: m.joined, inline: true });
+  embed.setAuthor({ name: 'Roster' }).setTitle(String(m.roblox || m.discord || m.emp).slice(0, 256)).addFields(fields);
+  if (m.url) embed.setURL(m.url);
+  return embed;
+}
+
 async function createTicket(interaction, type, subject, answers) {
   const user = interaction.user;
   const g = interaction.guild;
@@ -410,7 +435,7 @@ async function createTicket(interaction, type, subject, answers) {
   addMessage(first);
 
   const pingRoles = pingRolesFor(type);
-  const pingUsers = usersForType(type).filter((u) => u !== user.id);
+  const pingUsers = pingUsersFor(type).filter((u) => u !== user.id);
   const history = q.userHistory.get(g.id, user.id);
   const embed = new EmbedBuilder()
     .setColor(COLOR_OF())
@@ -426,6 +451,10 @@ async function createTicket(interaction, type, subject, answers) {
     embeds: [embed], components: ticketControls(id),
     allowedMentions: { users: [user.id, ...pingUsers], roles: pingRoles },
   });
+
+  if (S().rosterCard && roster.configured()) {
+    channel.send({ embeds: [rosterCard(user.id)], allowedMentions: { parse: [] } }).catch((e) => console.error('Roster card failed:', e.message));
+  }
 
   emit('ticket.created', id, { message: first });
   return interaction.editReply(`Your ticket is open: ${channel}`);
@@ -502,7 +531,7 @@ async function transferTicket(ticketId, staff, typeId) {
   emit('ticket.updated', ticketId, { prevTypeId: t.type_id });
   if (channel) {
     const ping = pingRolesFor(type);
-    const pingUsers = usersForType(type).filter((u) => u !== t.user_id);
+    const pingUsers = pingUsersFor(type).filter((u) => u !== t.user_id);
     channel.send({
       content: [...ping.map((r) => `<@&${r}>`), ...pingUsers.map((u) => `<@${u}>`)].join(' ') || undefined,
       ...notice(`🔀 **${staff.name}** moved this ticket to **${type.emoji ? `${type.emoji} ` : ''}${type.name}**.`),
@@ -639,7 +668,7 @@ async function remindUnanswered(now = Date.now()) {
     q.setReminded.run(now, t.id);
     const type = getType(t.type_id);
     const roles = guild() ? pingRolesFor(type) : [];
-    const users = usersForType(type).filter((u) => u !== t.user_id);
+    const users = pingUsersFor(type).filter((u) => u !== t.user_id);
     logSystem(t.id, `Unanswered for ${mins} min — team reminded`);
     const ch = await channelOf(t);
     await ch?.send({

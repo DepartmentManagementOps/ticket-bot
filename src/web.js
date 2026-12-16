@@ -13,6 +13,7 @@ const { db, q, prep, getTypes, getType, PRIORITIES } = require('./db');
 const { renderTranscript } = require('./transcript');
 const audit = require('./audit');
 const backup = require('./backup');
+const roster = require('./roster');
 const fs = require('fs');
 const { version } = require('../package.json');
 const STARTED = Date.now();
@@ -272,6 +273,8 @@ module.exports = function startWeb(bot) {
     if (req.canHandle) {
       out.history = q.userHistory.get(cfg.guildId, req.ticket.user_id);
       out.blacklisted = !!q.getBlacklist.get(req.ticket.user_id);
+      // The opener's roster entry (staff only): null when they are not on it; omitted when the roster link is off.
+      if (roster.configured()) out.roster = { member: roster.get(req.ticket.user_id) };
       out.recent = prep(`SELECT id, subject, status, type_name, created_at, rating FROM tickets
         WHERE guild_id = ? AND user_id = ? AND id != ? ORDER BY id DESC LIMIT 5`).all(cfg.guildId, req.ticket.user_id, req.ticket.id);
     }
@@ -485,11 +488,11 @@ module.exports = function startWeb(bot) {
 
   app.get('/api/admin/types', auth, admin, (req, res) => {
     const counts = Object.fromEntries(db.prepare(`SELECT type_id, COUNT(*) AS n FROM tickets WHERE status = 'open' GROUP BY type_id`).all().map((r) => [r.type_id, r.n]));
-    res.json({ types: getTypes().map((t) => ({ ...t, open_count: counts[t.id] || 0 })) });
+    res.json({ types: getTypes().map((t) => ({ ...t, open_count: counts[t.id] || 0, roster_matches: t.roster_rule ? roster.countMatching(t.roster_rule) : 0 })) });
   });
 
   const typeResult = (res, r) => (r.error ? res.status(r.status || 400).json({ error: r.error }) : res.json({ type: r.type }));
-  const TYPE_FIELDS = ['name', 'emoji', 'description', 'role_ids', 'user_ids', 'category_id', 'log_channel_id', 'style', 'enabled', 'questions'];
+  const TYPE_FIELDS = ['name', 'emoji', 'description', 'role_ids', 'user_ids', 'roster_rule', 'category_id', 'log_channel_id', 'style', 'enabled', 'questions'];
   app.post('/api/admin/types', csrf, auth, admin, (req, res) => {
     const r = types.createType(req.body || {});
     if (r.type) log(req, 'type.create', r.type.name);
@@ -552,6 +555,22 @@ module.exports = function startWeb(bot) {
     res.json({ ok: true });
   }));
 
+  // ---------- Admin: roster link ----------
+  // Status, and what roster rules can be built from (rosters, ranks, departments in the synced directory).
+  app.get('/api/admin/roster', auth, admin, (req, res) => res.json({ ...roster.status(), options: roster.options(), maxRuleUsers: roster.MAX_RULE_USERS }));
+  // How many members a rule (not saved yet) would match, for the type editor.
+  app.post('/api/admin/roster/preview', csrf, auth, admin, (req, res) => {
+    const rule = roster.normalizeRule(req.body?.rule);
+    res.json({ rule, count: rule ? roster.countMatching(rule) : 0 });
+  });
+  app.post('/api/admin/roster/sync', csrf, auth, admin, limit, wrap(async (req, res) => {
+    if (!roster.configured()) return res.status(400).json({ error: 'Set the roster address (Settings → Roster) and ROSTER_SECRET in .env first' });
+    const r = await roster.sync();
+    if (r.ok) await roster.pushStats();
+    log(req, 'roster.sync', null, r.ok ? { members: r.count } : { error: r.error });
+    res.json({ ...roster.status(), options: roster.options(), result: r });
+  }));
+
   // ---------- Admin: system, backups, audit log ----------
   app.get('/api/admin/system', auth, admin, (req, res) => {
     const file = path.resolve(cfg.dbPath);
@@ -562,6 +581,7 @@ module.exports = function startWeb(bot) {
       discord: bot.health ? bot.health() : { ready: bot.isReady() },
       db: { size: size(file) + size(`${file}-wal`), tickets: counts.total, open: counts.open, messages: db.prepare('SELECT COUNT(*) AS n FROM messages').get().n },
       backups: backup.status(),
+      roster: roster.status(),
     });
   });
 

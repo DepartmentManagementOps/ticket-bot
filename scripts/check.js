@@ -273,6 +273,38 @@ async function checkDomain() {
   }
 }
 
+// DMO Roster link (optional): ROSTER_SECRET in .env, the address in Settings → Roster.
+async function checkRoster() {
+  const secret = env.ROSTER_SECRET || '';
+  let url = '';
+  try {
+    const Database = require('better-sqlite3');
+    const db = new Database(env.DB_PATH || 'data/tickets.db', { readonly: true, fileMustExist: true });
+    const row = db.prepare("SELECT value FROM settings WHERE key = 'rosterUrl'").get();
+    db.close();
+    url = row ? String(JSON.parse(row.value) || '') : '';
+  } catch { /* no database yet */ }
+  if (!secret && !url) return;
+  section('DMO Roster link');
+  if (secret.length < 32) return report('fail', 'ROSTER_SECRET', secret ? 'shorter than 32 characters' : 'not set', 'Add ROSTER_SECRET to .env (openssl rand -hex 32) and the same value as TICKETS_SECRET on the roster');
+  report('pass', 'ROSTER_SECRET', 'set');
+  if (!url) return report('warn', 'Roster address', 'not set', 'Dashboard → Settings → Roster');
+  const crypto = require('crypto');
+  const pathQ = '/api/tickets/directory';
+  const ts = Math.floor(Date.now() / 1000);
+  const sig = crypto.createHmac('sha256', secret).update(`${ts}.GET.${pathQ}.${crypto.createHash('sha256').update('').digest('hex')}`).digest('hex');
+  try {
+    const r = await fetch(url.replace(/\/+$/, '') + pathQ, { headers: { 'X-Tickets-Timestamp': String(ts), 'X-Tickets-Signature': sig }, signal: AbortSignal.timeout(15_000) });
+    const out = await r.json().catch(() => null);
+    if (r.ok && out?.ok) report('pass', 'Roster reachable', `${url} · ${out.members.length} linked members`);
+    else if (r.status === 404) report('fail', 'Roster reachable', `${url} answered 404`, 'Set TICKETS_SECRET on the roster (Cloudflare → the roster → Settings → Variables and Secrets) and redeploy it');
+    else if (r.status === 403) report('fail', 'Roster reachable', 'signature refused', 'ROSTER_SECRET must equal the roster\'s TICKETS_SECRET, and this server\'s clock must be right (timedatectl)');
+    else report('fail', 'Roster reachable', `HTTP ${r.status}${out?.error ? `: ${out.error}` : ''}`);
+  } catch (err) {
+    report('fail', 'Roster reachable', err.cause?.code || err.message, 'Check the roster address in Settings → Roster');
+  }
+}
+
 // ---------------------------------------------------------------------------
 (async () => {
   console.log(`${C.b}Ticket bot pre-flight check${C.x}  ${C.d}${os.hostname()} · ${new Date().toISOString()}${C.x}`);
@@ -282,6 +314,7 @@ async function checkDomain() {
   if (configOk) await checkDiscord();
   else { section('Discord'); report('warn', 'Skipped', 'fix the .env values above first'); }
   await checkDomain();
+  await checkRoster();
 
   console.log(`\n${C.b}Result:${C.x} ${C.g}${counts.pass} passed${C.x}, ${C.y}${counts.warn} warnings${C.x}, ${C.r}${counts.fail} failed${C.x}`);
   console.log(counts.fail ? `${C.r}Fix the failed items above, then run this again.${C.x}` : `${C.g}This server is ready. Start it with: npm start${C.x}`);

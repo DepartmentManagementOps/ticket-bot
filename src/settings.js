@@ -29,6 +29,10 @@ const DEFS = {
   panelTitle:         { type: 'text', max: 256, default: 'Need help?', label: 'Default panel title' },
   panelDescription:   { type: 'text', max: 1000, default: 'Pick the option that fits best and a private ticket will be opened with the right team.', label: 'Default panel description' },
   welcomeMessage:     { type: 'text', max: 200, allowEmpty: true, default: 'A staff member will be with you shortly', label: 'Line shown under a new ticket' },
+  rosterUrl:          { type: 'text', max: 200, default: null, label: 'Roster address', help: 'e.g. https://your-roster.pages.dev. Needs ROSTER_SECRET in .env (the same value as TICKETS_SECRET on the roster). Empty = off.',
+    check: (v) => (/^https:\/\/[a-z0-9.-]+(:\d+)?(\/[\w./-]*)?$/i.test(v) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(v) ? null : 'must be an https:// address') },
+  rosterCard:         { type: 'bool', default: true, label: 'Post the opener\'s roster card in new tickets', help: 'Rank, roster, departments and LOA. The opener sees it too, so strikes and quota only show on the dashboard.' },
+  rosterStats:        { type: 'bool', default: true, label: 'Send staff ticket stats to the roster', help: 'Shown on each member\'s roster profile (Tickets tab). Updated every 15 minutes.' },
   defaultQuestion:    { type: 'text', max: 45, default: 'Describe your issue', label: 'Form question for types without their own questions' },
 };
 

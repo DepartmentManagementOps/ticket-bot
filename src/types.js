@@ -2,6 +2,7 @@
 // Every change emits a 'config' event; the bot re-renders posted panels when it hears one.
 const { db, q, getTypes, getType, invalidateTypes } = require('./db');
 const bus = require('./bus');
+const { normalizeRule } = require('./roster');
 
 const STYLES = ['Primary', 'Secondary', 'Success', 'Danger'];
 const SNOWFLAKE = /^\d{17,20}$/;
@@ -46,6 +47,9 @@ function validateType(body) {
   const logChannelId = body.log_channel_id ? String(body.log_channel_id) : null;
   if (logChannelId && !SNOWFLAKE.test(logChannelId)) return { error: 'Transcript channel must be a Discord channel ID' };
   if (body.style && !STYLES.includes(body.style)) return { error: `Button colour must be one of ${STYLES.join(', ')}` };
+  // Roster rule: roster members (by rank, roster or department) who also get these tickets. See src/roster.js.
+  if (body.roster_rule != null && typeof body.roster_rule !== 'object') return { error: 'Invalid roster rule' };
+  const rule = normalizeRule(body.roster_rule);
   const qs = validateQuestions(body.questions);
   if (qs.error) return { error: qs.error };
   return {
@@ -55,6 +59,7 @@ function validateType(body) {
       description: String(body.description || '').trim().slice(0, 100) || null,
       role_ids: JSON.stringify(roleIds),
       user_ids: JSON.stringify(userIds),
+      roster_rule: rule ? JSON.stringify(rule) : null,
       category_id: categoryId,
       log_channel_id: logChannelId,
       style: body.style || 'Primary',

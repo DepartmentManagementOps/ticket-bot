@@ -37,4 +37,6 @@ module.exports = {
   // Daily database backups: where, and how many days to keep (0 turns them off).
   backupDir: process.env.BACKUP_DIR || '',
   backupKeep: num('BACKUP_KEEP', 14),
+  // Roster link: shared secret with the roster site (its TICKETS_SECRET). The roster's address is a dashboard setting.
+  rosterSecret: process.env.ROSTER_SECRET || '',
 };

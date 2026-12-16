@@ -16,7 +16,7 @@ const state = {
   hasMore: false,
   current: null,        // open ticket object
   canHandle: false,     // may the user act on the open ticket?
-  detail: null,         // { history, recent, blacklisted }
+  detail: null,         // { history, recent, blacklisted, roster }
   messages: [],         // messages of the open ticket
   mode: 'reply',        // composer: reply | note
   snippets: [],
@@ -404,7 +404,7 @@ async function openTicket(id) {
   if (switching && state.current) saveDraft();
   state.current = data.ticket;
   state.canHandle = data.canHandle;
-  state.detail = { history: data.history, recent: data.recent, blacklisted: data.blacklisted };
+  state.detail = { history: data.history, recent: data.recent, blacklisted: data.blacklisted, roster: data.roster };
   state.messages = data.messages;
   setView('ticket');
   markRead(id);
@@ -490,9 +490,39 @@ function renderInfo() {
         ${state.detail?.blacklisted ? '<span class="chip bad">blacklisted</span>' : ''}
       </div>
     </section>
+    ${rosterSection(state.detail?.roster)}
     <section><h4>File</h4><dl class="kv">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl></section>
     ${answers}
     ${recent ? `<section><h4>Earlier tickets</h4><ul class="recent">${recent}</ul></section>` : ''}`;
+}
+
+// The opener's roster entry (staff only). Omitted when the roster link is off.
+function rosterSection(r) {
+  if (!r) return '';
+  const m = r.member;
+  if (!m) return '<section class="roster-card"><h4>Roster</h4><p class="hint">Not on the roster, or their Discord account is not linked to a roster entry.</p></section>';
+  const rows = [
+    ['Rank', esc(m.rank || '—')],
+    ['Roster', esc(m.roster || '—')],
+    ['Employee №', `<span class="file-no">${esc(m.emp || '—')}</span>`],
+  ];
+  if (m.clearance) rows.push(['Clearance', esc(m.clearance)]);
+  if (m.joined) rows.push(['Joined', esc(m.joined)]);
+  if (m.timezone) rows.push(['Time zone', esc(m.timezone)]);
+  if (m.quota) rows.push(['Quota', esc(m.quota)]);
+  if (m.activity) rows.push(['Activity', esc(m.activity)]);
+  const chips = [
+    m.loa ? `<span class="chip warn" title="${esc(`${m.loa.start} to ${m.loa.end}`)}">On LOA until ${esc(m.loa.end)}</span>` : '',
+    m.strikes ? `<span class="chip bad">${m.strikes} strike${m.strikes === 1 ? '' : 's'}</span>` : '',
+    ...(m.leadership || []).map((x) => `<span class="chip">★ ${esc(x)}</span>`),
+    ...(m.depts || []).map((d) => `<span class="chip" title="${esc(d.dept)}">${esc(d.dept)} · ${esc(d.title)}</span>`),
+    ...(m.tags || []).map((t) => `<span class="chip">${esc(t.tag)}</span>`),
+  ].filter(Boolean).join('');
+  const name = m.roblox || m.discord || m.emp;
+  return `<section class="roster-card"><h4>Roster</h4>
+    <div class="roster-name">${m.url ? `<a href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">${esc(name)} ↗</a>` : esc(name)}</div>
+    ${chips ? `<div class="chips" style="margin:6px 0 8px">${chips}</div>` : ''}
+    <dl class="kv">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl></section>`;
 }
 
 function messageHtml(m, prev) {
@@ -930,7 +960,7 @@ document.addEventListener('pointerover', (e) => {
 });
 
 // ---------- Settings (Manage Server only) ----------
-const settings = { userNames: {}, meta: null, values: null, types: [], panels: [], snippets: [], blacklist: [], editing: null, editingSnippet: null, editingPanel: null, tab: 'general' };
+const settings = { userNames: {}, meta: null, values: null, types: [], panels: [], snippets: [], blacklist: [], roster: null, editing: null, editingSnippet: null, editingPanel: null, tab: 'general' };
 const STYLE_NAMES = { Primary: 'Blurple', Secondary: 'Grey', Success: 'Green', Danger: 'Red' };
 const roleById = (id) => settings.meta.roles.find((r) => r.id === id);
 const roleColor = (r) => (r && r.color !== '#000000' ? r.color : '#99aab5');
@@ -942,6 +972,7 @@ $('#s-tabs').onclick = (e) => {
   $$('#s-tabs button').forEach((x) => x.classList.toggle('on', x === b));
   $$('[data-pane]').forEach((p) => (p.hidden = p.dataset.pane !== settings.tab));
   if (settings.tab === 'system') renderSystem();
+  if (settings.tab === 'roster') loadRoster().then(renderRoster).catch((err) => toast(err.message));
 };
 
 async function openSettings() {
@@ -951,12 +982,14 @@ async function openSettings() {
     Object.assign(settings, { meta, values: g.values, fields: g.fields, types: t.types, panels: p.panels, snippets: s.snippets, blacklist: b.entries, editing: null, editingSnippet: null, editingPanel: null });
   } catch (e) { toast(e.message); return; }
   await loadUserNames();
+  await loadRoster().catch(() => {});
   if (!settings.meta.ready) toast('The bot is still connecting to Discord — roles and channels will appear in a moment');
   renderGeneral();
   renderTypes();
   renderPanels();
   renderSnippets();
   renderBlacklist();
+  renderRoster();
 }
 
 // ---- Pick-or-paste ID fields (roles, categories, channels) ----
@@ -996,7 +1029,7 @@ function renderTodo() {
   const todo = [];
   if (!settings.types.length) todo.push('Create a ticket type (Ticket types tab).');
   else if (!settings.types.some((t) => t.enabled)) todo.push('Enable at least one ticket type.');
-  if (!v.staffRoleId && settings.types.some((t) => !t.role_ids.length && !t.user_ids?.length)) todo.push('Some ticket types have no handling roles or people and there is no head staff role, so only admins will see those tickets.');
+  if (!v.staffRoleId && settings.types.some((t) => !t.role_ids.length && !t.user_ids?.length && !t.roster_rule)) todo.push('Some ticket types have no handling roles or people and there is no head staff role, so only admins will see those tickets.');
   if (!settings.panels.length) todo.push('Create a panel (Panels tab).');
   $('#setup-todo').innerHTML = todo.length ? `<div class="sheet todo"><b>Still to do</b><ul>${todo.map((x) => `<li>${x}</li>`).join('')}</ul></div>` : '';
 }
@@ -1093,6 +1126,7 @@ function rolesChips(t) {
       : '<span class="chip warn">deleted role</span>';
   });
   for (const id of t.user_ids || []) chips.push(`<span class="chip" title="Person with access · ${esc(id)}">👤 ${esc(settings.userNames[id] || id)}</span>`);
+  if (t.roster_rule) chips.push(`<span class="chip${settings.roster?.configured ? '' : ' warn'}" title="Roster members who also get these tickets">🎖 ${esc(ruleText(t.roster_rule))}${settings.roster?.configured ? ` · ${t.roster_matches} member${t.roster_matches === 1 ? '' : 's'}` : ' · roster link off'}</span>`);
   if (staff) chips.push(`<span class="chip" title="Head staff role always has access">★ ${esc(staff.name)}</span>`);
   else if (!chips.length) chips.push('<span class="chip warn" title="Set roles here or a head staff role under General">admins only</span>');
   return chips.join('');
@@ -1142,7 +1176,7 @@ function questionRow(qq = {}) {
 
 function editorHtml(t) {
   const { roles, staffRoleId } = settings.meta;
-  const v = t || { name: '', emoji: '', description: '', role_ids: [], user_ids: [], category_id: '', log_channel_id: '', style: 'Primary', enabled: true, questions: null };
+  const v = t || { name: '', emoji: '', description: '', role_ids: [], user_ids: [], roster_rule: null, category_id: '', log_channel_id: '', style: 'Primary', enabled: true, questions: null };
   const staff = staffRoleId && roleById(staffRoleId);
   const qs = v.questions?.length ? v.questions : [{ label: settings.values?.defaultQuestion || '', style: 'paragraph', required: true }];
   return `<form class="editor form sheet" id="type-form">
@@ -1183,6 +1217,7 @@ function editorHtml(t) {
         </div>
       </div>
     </div>
+    ${rosterRuleHtml(v.roster_rule)}
     <div>
       <p class="hint" style="margin-bottom:6px">Form questions — asked after “Subject” when someone opens this type (up to 4).</p>
       <div class="questions" data-questions>${qs.map(questionRow).join('')}</div>
@@ -1195,6 +1230,47 @@ function editorHtml(t) {
       <button class="btn" type="button" data-act="cancel">Cancel</button>
     </div>
   </form>`;
+}
+
+// "Rank 6+ · Management · DMO, CPM · pinged"
+function ruleText(r) {
+  if (!r) return '';
+  const rank = r.minRank != null ? (settings.roster?.options?.ranks.find((x) => x.no === r.minRank)?.name || `Rank ${r.minRank}`) : '';
+  return [rank && `${rank}+`, r.rosters?.join(', '), r.depts?.join(', '), r.ping && 'pinged'].filter(Boolean).join(' · ') || 'Roster';
+}
+
+// Ticket type editor: roster members who also get this type (by rank, roster, department).
+function rosterRuleHtml(rule) {
+  const R = settings.roster;
+  if (!R?.configured) {
+    return `<div><p class="hint" style="margin-bottom:6px">Roster access — open this type up to roster members by rank, roster or department. Connect the roster first (Roster tab).</p>
+      ${rule ? `<p class="hint"><span class="chip warn">Saved rule kept: ${esc(ruleText(rule))}</span></p>` : ''}</div>`;
+  }
+  const r = rule || { minRank: null, rosters: [], depts: [], ping: false };
+  const o = R.options || { ranks: [], rosters: [], depts: [] };
+  const box = (name, val, on) => `<label class="check"><input type="checkbox" name="${name}" value="${esc(val)}" ${on ? 'checked' : ''}> ${esc(val)}</label>`;
+  return `<fieldset class="roster-rule" data-roster-rule>
+    <legend>Roster access</legend>
+    <p class="hint">Roster members who match <b>every</b> condition you set also get this type, like its roles and people: they can see, reply, claim and close its tickets. Leave all empty for none. Members need their Discord account linked on the roster.</p>
+    <div class="grid2">
+      <label>Lowest rank
+        <select name="rr_minRank" class="field"><option value="">Any rank</option>${o.ranks.map((k) => `<option value="${k.no}" ${r.minRank === k.no ? 'selected' : ''}>${esc(k.name)} and above</option>`).join('')}</select></label>
+      <div><span class="hint">Roster</span><div class="rr-boxes">${o.rosters.map((x) => box('rr_roster', x, r.rosters.includes(x))).join('') || '<span class="hint">None synced yet.</span>'}</div></div>
+    </div>
+    <div><span class="hint">Department (any of)</span><div class="rr-boxes">${o.depts.map((x) => box('rr_dept', x, r.depts.includes(x))).join('') || '<span class="hint">No departments synced.</span>'}</div></div>
+    <label class="check"><input type="checkbox" name="rr_ping" ${r.ping ? 'checked' : ''}> Ping them on new tickets (the first 40), like the type's people</label>
+    <p class="hint" data-rr-count></p>
+  </fieldset>`;
+}
+function readRule(form) {
+  if (!form.querySelector('[data-roster-rule]')) return undefined; // link off: keep whatever is saved
+  const F = form.elements;
+  return {
+    minRank: F.rr_minRank.value === '' ? null : Number(F.rr_minRank.value),
+    rosters: [...form.querySelectorAll('input[name=rr_roster]:checked')].map((x) => x.value),
+    depts: [...form.querySelectorAll('input[name=rr_dept]:checked')].map((x) => x.value),
+    ping: F.rr_ping.checked,
+  };
 }
 
 function renderTypes() {
@@ -1284,6 +1360,22 @@ function bindEditor() {
   };
   drawPeople();
 
+  // Roster rule: how many members it matches, as it's edited.
+  const rr = form.querySelector('[data-roster-rule]');
+  if (rr) {
+    const countEl = rr.querySelector('[data-rr-count]');
+    const count = debounce(async () => {
+      try {
+        const out = await post('/api/admin/roster/preview', { rule: readRule(form) });
+        const max = settings.roster.maxRuleUsers;
+        countEl.innerHTML = !out.rule ? 'No roster rule.'
+          : `Matches <b>${out.count}</b> member${out.count === 1 ? '' : 's'} right now.${out.count > max ? ` <span class="chip warn">Only the first ${max} get access — use a Discord role for groups this big</span>` : ''}`;
+      } catch (err) { countEl.textContent = err.message; }
+    }, 250);
+    rr.addEventListener('change', count);
+    count();
+  }
+
   F.name.focus();
   form.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   form.onsubmit = async (e) => {
@@ -1307,6 +1399,8 @@ function bindEditor() {
       role_ids: [...form.querySelectorAll('input[name=role]:checked')].map((x) => x.value),
       questions,
     };
+    const rule = readRule(form);
+    if (rule !== undefined) body.roster_rule = rule;
     const editingId = settings.editing;
     try {
       if (editingId === 'new') await post('/api/admin/types', body);
@@ -1624,16 +1718,17 @@ const AUDIT_LABEL = {
   'settings.update': 'changed settings', 'type.create': 'created ticket type', 'type.update': 'edited ticket type', 'type.move': 'reordered ticket type',
   'type.delete': 'deleted ticket type', 'panel.create': 'posted panel', 'panel.update': 'edited panel', 'panel.delete': 'deleted panel',
   'snippet.create': 'created saved reply', 'snippet.update': 'edited saved reply', 'snippet.delete': 'deleted saved reply',
-  'blacklist.add': 'blocked', 'blacklist.remove': 'unblocked', 'backup.download': 'downloaded a database backup',
+  'blacklist.add': 'blocked', 'blacklist.remove': 'unblocked', 'backup.download': 'downloaded a database backup', 'roster.sync': 'synced the roster',
 };
 const TYPE_FIELD_LABEL = {
   name: 'Name', emoji: 'Emoji', description: 'Description', role_ids: 'Roles', user_ids: 'People', category_id: 'Category',
-  log_channel_id: 'Transcript channel', style: 'Button colour', enabled: 'Enabled', questions: 'Form questions', direction: 'Moved', reason: 'Reason', channel: 'Channel',
+  roster_rule: 'Roster access', members: 'Members', error: 'Error', log_channel_id: 'Transcript channel', style: 'Button colour', enabled: 'Enabled', questions: 'Form questions', direction: 'Moved', reason: 'Reason', channel: 'Channel',
 };
 const auditVal = (v) => {
   if (v === null || v === undefined || v === '') return '—';
   if (Array.isArray(v)) return v.length ? (typeof v[0] === 'object' ? `${v.length} item${v.length === 1 ? '' : 's'}` : v.join(', ')) : 'none';
   if (typeof v === 'boolean') return v ? 'on' : 'off';
+  if (typeof v === 'object') return 'minRank' in v ? ruleText(v) : JSON.stringify(v).slice(0, 60);
   const str = String(v);
   return str.length > 60 ? `${str.slice(0, 60)}…` : str;
 };
@@ -1669,6 +1764,7 @@ async function renderSystem() {
     tile('Database', fmtBytes(s.db.size), 'SQLite (WAL)'),
     tile('Uptime', fmtUptime(s.uptime), `since ${esc(fmtDate(s.startedAt))}`),
     tile('Version', `v${esc(s.version)}`, `Node ${esc(s.node)}`),
+    rosterTile(s.roster, tile),
   ].join('');
   const b = s.backups;
   $('#sys-backup-hint').innerHTML = b.keep
@@ -1680,6 +1776,80 @@ async function renderSystem() {
   await loadAudit().catch((e) => toast(e.message));
 }
 $('#sys-refresh').onclick = () => renderSystem();
+
+// ---------- Settings: Roster ----------
+async function loadRoster() { settings.roster = await api('/api/admin/roster'); }
+const sinceText = (ms) => (ms ? `${dur(Date.now() - ms)} ago` : '');
+function rosterTile(r, tile) {
+  if (!r?.configured) return tile('Roster', 'Not linked', 'Settings → Roster');
+  const sy = r.sync || {};
+  return sy.ok
+    ? tile('Roster', `${r.members} members`, `synced ${esc(sinceText(sy.at))}`, 'ok')
+    : tile('Roster', sy.at ? 'Sync failing' : 'Not synced', esc(sy.error || 'Waiting for the first sync'), 'bad');
+}
+function renderRoster() {
+  const r = settings.roster;
+  if (!r || !settings.values) return;
+  const f = $('#roster-form');
+  f.elements.rosterUrl.value = settings.values.rosterUrl || '';
+  f.elements.rosterCard.checked = !!settings.values.rosterCard;
+  f.elements.rosterStats.checked = !!settings.values.rosterStats;
+  f.querySelector('[data-saved]').textContent = '';
+  const tile = (label, value, sub = '', cls = '') => `<div class="sheet sys-tile ${cls}"><span class="hint">${label}</span><b>${value}</b>${sub ? `<span class="hint">${sub}</span>` : ''}</div>`;
+  const sy = r.sync || {};
+  const st = r.stats || {};
+  $('#roster-status').innerHTML = [
+    rosterTile(r, tile),
+    r.configured ? tile('Last sync', sy.at ? esc(fmtDate(sy.at)) : '—', sy.site?.title ? esc(sy.site.title) : (sy.ms ? `${sy.ms} ms` : '')) : '',
+    r.configured ? (st.off ? tile('Stats to roster', 'Off') : st.ok ? tile('Stats to roster', `${st.sent} staff`, `sent ${esc(sinceText(st.at))}${st.unmatched ? ` · ${st.unmatched} not on the roster` : ''}`, 'ok')
+      : tile('Stats to roster', st.at ? 'Failing' : 'Not sent yet', esc(st.error || 'Sent every 15 minutes'), st.error ? 'bad' : '')) : '',
+  ].join('');
+  const steps = [];
+  if (!r.secretSet) steps.push('Add <code>ROSTER_SECRET=</code> to <code>/srv/ticket-bot/.env</code> with a long random value (<code>openssl rand -hex 32</code>), then <code>sudo systemctl restart ticket-bot</code>.');
+  else if (!r.secretOk) steps.push('<code>ROSTER_SECRET</code> in .env is too short: use at least 32 characters.');
+  steps.push(`On the roster (Cloudflare → Pages → your roster → Settings → Variables and Secrets) add a <b>Secret</b> called <code>TICKETS_SECRET</code> with the same value, then redeploy the roster.`);
+  if (!r.url) steps.push('Enter the roster address below and save.');
+  $('#roster-setup').innerHTML = r.configured && sy.ok ? ''
+    : `<div class="sheet todo"><b>${r.configured ? 'Not connected yet' : 'To connect the roster'}</b><ol>${steps.map((x) => `<li>${x}</li>`).join('')}</ol></div>`;
+  $('#roster-sync').disabled = !r.configured;
+  const o = r.options || {};
+  $('#roster-dir').innerHTML = r.configured && r.members ? `<div class="sheet roster-dir"><h3>Synced from the roster</h3>
+    <dl class="kv">
+      <dt>Members with a linked Discord account</dt><dd>${r.members}</dd>
+      <dt>Rosters</dt><dd>${esc((o.rosters || []).join(', ') || '—')}</dd>
+      <dt>Departments</dt><dd>${esc((o.depts || []).join(', ') || '—')}</dd>
+      <dt>Ranks</dt><dd>${esc((o.ranks || []).map((k) => k.name).join(', ') || '—')}</dd>
+    </dl><p class="hint">Use these in <b>Ticket types → Roster access</b>. The bot copies the roster every 5 minutes and keeps the last copy if the roster is down.</p></div>` : '';
+}
+$('#roster-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const F = e.target.elements;
+  const btn = e.target.querySelector('button[type=submit]');
+  btn.disabled = true;
+  try {
+    const out = await api('/api/admin/settings', { method: 'PUT', body: JSON.stringify({ rosterUrl: F.rosterUrl.value.trim().replace(/\/+$/, '') || null, rosterCard: F.rosterCard.checked, rosterStats: F.rosterStats.checked }) });
+    settings.values = out.values;
+    await new Promise((ok) => setTimeout(ok, 1500)); // the bot syncs straight after a change
+    await loadRoster();
+    renderRoster();
+    renderTypes();
+    e.target.querySelector('[data-saved]').textContent = 'Saved';
+    toast('Roster settings saved', true);
+  } catch (err) { toast(err.message); }
+  finally { btn.disabled = false; }
+};
+$('#roster-sync').onclick = async (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  try {
+    const out = await post('/api/admin/roster/sync', {});
+    settings.roster = out;
+    renderRoster();
+    renderTypes();
+    toast(out.result?.ok ? `Synced ${out.result.count} members` : `Sync failed: ${out.result?.error || 'unknown error'}`, !!out.result?.ok);
+  } catch (err) { toast(err.message); }
+  finally { btn.disabled = !settings.roster?.configured; }
+};
 $('#audit-more').onclick = () => loadAudit(true).catch((e) => toast(e.message));
 
 

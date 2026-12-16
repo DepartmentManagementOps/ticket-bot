@@ -114,6 +114,7 @@ addColumns('ticket_types', {
   questions: 'TEXT', // JSON [{label, style, required, placeholder}] — extra form fields
   user_ids: "TEXT NOT NULL DEFAULT '[]'", // JSON [userId…]: specific people who get these tickets (besides roles)
   log_channel_id: 'TEXT',                 // transcripts of this type go here (else the default log channel)
+  roster_rule: 'TEXT',                    // JSON {minRank, rosters, depts, ping}: roster members who also get these tickets (src/roster.js)
 });
 // Panels: each has its own look and its own set of ticket types.
 addColumns('panels', {
@@ -182,11 +183,11 @@ const q = {
   // types
   listTypes: db.prepare(`SELECT * FROM ticket_types ORDER BY position, id`),
   insertType: db.prepare(`
-    INSERT INTO ticket_types (name, emoji, description, role_ids, user_ids, category_id, log_channel_id, style, enabled, questions, position)
-    VALUES (@name, @emoji, @description, @role_ids, @user_ids, @category_id, @log_channel_id, @style, @enabled, @questions,
+    INSERT INTO ticket_types (name, emoji, description, role_ids, user_ids, roster_rule, category_id, log_channel_id, style, enabled, questions, position)
+    VALUES (@name, @emoji, @description, @role_ids, @user_ids, @roster_rule, @category_id, @log_channel_id, @style, @enabled, @questions,
             (SELECT COALESCE(MAX(position), 0) + 1 FROM ticket_types))`),
   updateType: db.prepare(`
-    UPDATE ticket_types SET name = @name, emoji = @emoji, description = @description, role_ids = @role_ids, user_ids = @user_ids,
+    UPDATE ticket_types SET name = @name, emoji = @emoji, description = @description, role_ids = @role_ids, user_ids = @user_ids, roster_rule = @roster_rule,
       category_id = @category_id, log_channel_id = @log_channel_id, style = @style, enabled = @enabled, questions = @questions WHERE id = @id`),
   setTypePosition: db.prepare(`UPDATE ticket_types SET position = ? WHERE id = ?`),
   deleteType: db.prepare(`DELETE FROM ticket_types WHERE id = ?`),
@@ -234,10 +235,13 @@ let typesCache = null;
 function parseQuestions(s) {
   try { const v = JSON.parse(s || 'null'); return Array.isArray(v) ? v : null; } catch { return null; }
 }
+function parseRule(s) {
+  try { const v = JSON.parse(s || 'null'); return v && typeof v === 'object' ? { minRank: null, rosters: [], depts: [], ping: false, ...v } : null; } catch { return null; }
+}
 function getTypes() {
   if (!typesCache) {
     typesCache = q.listTypes.all().map((t) => ({
-      ...t, role_ids: JSON.parse(t.role_ids || '[]'), user_ids: JSON.parse(t.user_ids || '[]'), enabled: !!t.enabled, questions: parseQuestions(t.questions),
+      ...t, role_ids: JSON.parse(t.role_ids || '[]'), user_ids: JSON.parse(t.user_ids || '[]'), roster_rule: parseRule(t.roster_rule), enabled: !!t.enabled, questions: parseQuestions(t.questions),
     }));
   }
   return typesCache;

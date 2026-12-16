@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.0
+
+### Added
+- **DMO Roster link** (Settings → Roster): the bot copies the roster's linked members every 5 minutes, over signed requests (`ROSTER_SECRET`).
+- **Roster card** on every ticket for staff (rank, roster, departments, LOA, strikes, quota, profile link), and a short card in new ticket channels.
+- **Roster access** on ticket types: let members in by lowest rank, roster and/or department, optionally pinging them.
+- **Ticket stats on the roster**: claimed, closed, replies, open, median first response and rating per staff member, shown on their roster page.
+- Roster status on Settings → System, and roster syncs in the audit log.
+
 ## 2.1.0
 
 ### Added

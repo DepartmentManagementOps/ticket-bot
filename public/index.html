@@ -219,6 +219,7 @@
               <button type="button" data-tab="panels">Panels</button>
               <button type="button" data-tab="snippets">Saved replies</button>
               <button type="button" data-tab="blacklist">Blacklist</button>
+              <button type="button" data-tab="roster">Roster</button>
               <button type="button" data-tab="system">System</button>
             </div>
           </header>
@@ -274,7 +275,7 @@
 
             <section class="block" data-pane="types" hidden>
               <div class="block-h"><h2>Ticket types <span class="count" id="types-count"></span></h2><button id="new-type" class="btn solid" type="button">New type</button></div>
-              <p class="hint">Each type is an option on your panels, with its own form, team and transcript channel. Only its roles and people (plus the head staff role, if set) can see and handle its tickets. Changes update every posted panel.</p>
+              <p class="hint">Each type is an option on your panels, with its own form, team and transcript channel. Only its roles, people and roster access (plus the head staff role, if set) can see and handle its tickets. Changes update every posted panel.</p>
               <div id="type-editor-slot"></div>
               <ul id="types" class="ledger"></ul>
             </section>
@@ -302,6 +303,22 @@
                 <div><button class="btn solid" type="submit">Block</button></div>
               </form>
               <ul id="blacklist" class="ledger"></ul>
+            </section>
+
+            <section class="block" data-pane="roster" hidden>
+              <div class="block-h"><h2>Roster</h2><button id="roster-sync" class="btn" type="button">Sync now</button></div>
+              <p class="hint">Connects the bot to the DMO Roster. Staff see the opener's roster entry on every ticket, ticket types can be opened up to members by rank, roster or department, and each staff member's ticket stats appear on their roster profile (Tickets tab).</p>
+              <div id="roster-status" class="sys-grid"></div>
+              <div id="roster-setup"></div>
+              <form id="roster-form" class="form sheet">
+                <h3>Link</h3>
+                <label>Roster address <input name="rosterUrl" class="field" type="url" maxlength="200" placeholder="https://your-roster.pages.dev" autocomplete="off">
+                  <span class="hint">The roster site's own address. Empty = off. The secret goes in <code>.env</code> as <code>ROSTER_SECRET</code>, and the same value on the roster as <code>TICKETS_SECRET</code>.</span></label>
+                <label class="check"><input type="checkbox" name="rosterCard"> Post the opener's roster card in new ticket channels (rank, roster, departments, LOA)</label>
+                <label class="check"><input type="checkbox" name="rosterStats"> Send each staff member's ticket stats to the roster every 15 minutes</label>
+                <div class="form-actions"><button class="btn solid" type="submit">Save</button><span class="hint" data-saved></span></div>
+              </form>
+              <div id="roster-dir"></div>
             </section>
 
             <section class="block" data-pane="system" hidden>

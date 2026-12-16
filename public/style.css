@@ -705,3 +705,18 @@ input[type=checkbox] { accent-color: var(--sage-ink); width: 15px; height: 15px;
 
 /* ---------- Analytics export ---------- */
 #a-export { gap: 6px; }
+
+/* ---------- Roster link (v2.2) ---------- */
+.roster-card .roster-name { font-family: var(--serif, inherit); font-size: 1.05rem; font-weight: 700; }
+.roster-card .roster-name a { color: inherit; text-decoration: none; border-bottom: 1px solid var(--rule); }
+.roster-card .roster-name a:hover { border-bottom-color: currentColor; }
+.roster-rule { border: 1px solid var(--rule); border-radius: 8px; padding: 10px 14px 12px; display: grid; gap: 10px; margin: 0; }
+.roster-rule legend { padding: 0 6px; font-weight: 600; }
+.rr-boxes { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 4px; }
+.rr-boxes .check { font-size: .8125rem !important; }
+.roster-dir { margin-top: 16px; }
+.roster-dir .kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 8px 0; }
+.roster-dir .kv dt { color: var(--muted); }
+.roster-dir .kv dd { margin: 0; overflow-wrap: anywhere; }
+#roster-form { margin-top: 14px; }
+.todo ol { margin: 6px 0 0 18px; display: grid; gap: 4px; }
