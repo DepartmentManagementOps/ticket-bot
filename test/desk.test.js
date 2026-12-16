@@ -86,7 +86,10 @@ test('replies carry files; notes don’t; size and count are capped', async () =
   assert.equal(r.status, 400);
   r = await j(await signed('POST', `/api/tickets/${id}/messages`, { content: 'x', files: [1, 2, 3, 4, 5].map((n) => file(`${n}.png`)) }));
   assert.match(r.body.error, /Up to 4/);
-  r = await j(await signed('POST', `/api/tickets/${id}/messages`, { content: 'x', files: [file('big.bin', 9 * 1024 * 1024)] }));
+  r = await j(await signed('POST', `/api/tickets/${id}/messages`, { content: 'x', files: [file('big.bin', 8.5 * 1024 * 1024)] }));
+  assert.match(r.body.error, /8 MB/);
+  r = await j(await signed('POST', `/api/tickets/${id}/messages`, { content: 'x', files: [file('huge.bin', 10 * 1024 * 1024)] }));
+  assert.equal(r.status, 413, 'over the body limit');
   assert.match(r.body.error, /8 MB/);
   // Other routes keep the small body limit (413 from express).
   r = await signed('POST', `/api/tickets/${id}/rename`, { subject: 'x'.repeat(40000) });

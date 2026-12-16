@@ -749,6 +749,8 @@ module.exports = function startWeb(bot) {
   app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
   app.use((err, req, res, _next) => {
+    // A body over the limit (32 kb, or 12 MB for replies with files): say so instead of a server error.
+    if (err && err.type === 'entity.too.large') return res.status(413).json({ error: /\/messages$/.test(req.path) ? 'Files can be 8 MB at most, together' : 'That’s too long' });
     console.error(err);
     res.status(500).json({ error: 'Server error' });
   });

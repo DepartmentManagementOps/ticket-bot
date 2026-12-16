@@ -672,7 +672,7 @@ async function reopenTicket(ticketId, staff) {
         { id: t.user_id, allow },
         ...rolesForType(type).map((r) => ({ id: r, allow })),
         ...usersForType(type).filter((u) => u !== t.user_id).map((u) => ({ id: u, allow })),
-        { id: client.user.id, allow: [...allow, P.ManageChannels] },
+        ...(client.user ? [{ id: client.user.id, allow: [...allow, P.ManageChannels] }] : []),
       ],
     });
     q.setChannel.run(channel.id, ticketId);
