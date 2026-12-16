@@ -36,6 +36,10 @@ A Discord ticket bot with a fast web dashboard where staff can see, reply to, cl
 
 **Dashboard** (themed after the R&A roster: paper and night themes, sage accent, Schola / Instrument Sans / Plex Mono, ruled ledgers)
 - Log in with Discord. Staff see the tickets of the types they handle; regular users see only their own tickets/transcripts
+- **Overview** home for staff: today's figures, what needs attention (urgent first, then the longest without a reply), your queue, team workload, a 14-day trend and recent activity
+- **Command palette** (`Ctrl K` / `⌘ K`): jump to any ticket by number, name or subject, any page or settings tab, or switch theme
+- **Wait badges**: tickets nobody on staff has answered show how long they've waited (red once past the reminder time)
+- **Export CSV** from Analytics: every ticket in the period with response and close times, ratings and who handled it
 - Live updates over Server-Sent Events — new tickets, messages, edits and status changes appear instantly
 - Reply from the browser, or write **internal notes** that only staff see (never posted to Discord or shown to the opener)
 - **Saved replies** with `{user}`, `{staff}`, `{ticket}` placeholders, picked from the composer
@@ -43,7 +47,7 @@ A Discord ticket bot with a fast web dashboard where staff can see, reply to, cl
 - Details panel: the opener's history (ticket count, open tickets, average rating, blacklist status), their form answers and earlier tickets
 - Filters (Open / Unclaimed / Mine / Closed / All, type, priority), sort (newest, recent activity, priority, oldest), search by subject, user, claimer, `#id`, user ID **or message text**
 - **Analytics**: opened and closed per day, average first response and time to close, ratings, tickets by type, busiest hours, and a staff table (replies, notes, claims, closes) for 7 / 14 / 30 / 90 days
-- Unread markers, desktop notifications for new tickets, drafts kept per ticket, keyboard shortcuts (`/` search, `J`/`K` next/previous, `R` reply, `N` note, `Esc` back)
+- Unread markers, desktop notifications for new tickets, drafts kept per ticket, keyboard shortcuts (`Ctrl K` palette, `/` search, `J`/`K` next/previous, `R` reply, `N` note, `G H` overview, `G A` analytics, `?` list them all)
 - Auto / Light / Dark theme switch; works on phones (single-pane layout)
 
 **Built to run unattended**

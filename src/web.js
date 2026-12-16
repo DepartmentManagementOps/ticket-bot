@@ -178,6 +178,63 @@ module.exports = function startWeb(bot) {
       FROM tickets WHERE guild_id = @guild AND ${where}`).get(p));
   });
 
+  // Staff home: what needs attention right now, my queue, workload, recent activity and a 14-day trend.
+  app.get('/api/overview', auth, staff, (req, res) => {
+    const now = Date.now();
+    const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0);
+    const p = { guild: cfg.guildId, me: req.user.id, today: dayStart.getTime(), week: now - 7 * 864e5, from: now - 14 * 864e5 };
+    const where = `guild_id = @guild AND ${scope(req, p)}`;
+    const k = prep(`
+      SELECT
+        COALESCE(SUM(status = 'open'), 0) AS open,
+        COALESCE(SUM(status = 'open' AND claimed_by IS NULL), 0) AS unclaimed,
+        COALESCE(SUM(status = 'open' AND first_response_at IS NULL), 0) AS unanswered,
+        COALESCE(SUM(status = 'open' AND claimed_by = @me), 0) AS mine,
+        COALESCE(SUM(created_at >= @today), 0) AS openedToday,
+        COALESCE(SUM(status = 'closed' AND closed_at >= @today), 0) AS closedToday,
+        AVG(CASE WHEN created_at > @week AND first_response_at IS NOT NULL THEN first_response_at - created_at END) AS frt7d,
+        AVG(CASE WHEN rated_at > @week THEN rating END) AS rating7d,
+        MIN(CASE WHEN status = 'open' AND first_response_at IS NULL THEN created_at END) AS oldestWaiting
+      FROM tickets WHERE ${where}`).get(p);
+    const cols = 'id, subject, user_name, user_avatar, type_id, type_name, priority, claimed_by, claimed_by_name, created_at, last_activity, first_response_at, message_count, status';
+    // Needs attention: urgent/high first, then the longest-waiting tickets nobody has answered.
+    const attention = prep(`SELECT ${cols} FROM tickets WHERE ${where} AND status = 'open'
+      AND (priority IN ('urgent', 'high') OR first_response_at IS NULL)
+      ORDER BY ${PRIORITY_RANK}, COALESCE(first_response_at, 0) ASC, created_at ASC LIMIT 6`).all(p);
+    const mine = prep(`SELECT ${cols} FROM tickets WHERE ${where} AND status = 'open' AND claimed_by = @me
+      ORDER BY ${PRIORITY_RANK}, last_activity DESC LIMIT 6`).all(p);
+    const workload = prep(`SELECT claimed_by AS id, MAX(claimed_by_name) AS name, COUNT(*) AS n FROM tickets
+      WHERE ${where} AND status = 'open' AND claimed_by IS NOT NULL GROUP BY claimed_by ORDER BY n DESC LIMIT 8`).all(p);
+    const activity = prep(`
+      SELECT m.ticket_id, m.author_name, m.author_avatar, m.is_staff, m.content, m.created_at, t.subject
+      FROM messages m JOIN tickets t ON t.id = m.ticket_id
+      WHERE t.guild_id = @guild AND ${scope(req, p, 't.')} AND m.is_note = 0 AND m.deleted = 0 AND m.author_id IS NOT NULL
+      ORDER BY m.created_at DESC LIMIT 8`).all(p);
+    const perDay = new Map(prep(`SELECT CAST((created_at - @from) / 86400000 AS INTEGER) AS d, COUNT(*) AS n FROM tickets
+      WHERE ${where} AND created_at >= @from GROUP BY d`).all(p).map((r) => [r.d, r.n]));
+    const trend = Array.from({ length: 14 }, (_, i) => perDay.get(i) || 0);
+    res.json({ kpi: k, attention, mine, workload, activity: activity.map((a) => ({ ...a, content: String(a.content || '').slice(0, 160) })), trend, remindAfterMinutes: settings.get().remindAfterMinutes });
+  });
+
+  // Spreadsheet of tickets opened in the period (Analytics → Export CSV).
+  app.get('/api/analytics/export.csv', auth, staff, (req, res) => {
+    const days = Math.min(Math.max(Number(req.query.days) || 30, 1), 365);
+    const p = { guild: cfg.guildId, from: Date.now() - days * 864e5 };
+    const where = [`guild_id = @guild`, scope(req, p), 'created_at >= @from'];
+    if (req.query.type) { where.push('type_id = @type'); p.type = Number(req.query.type); }
+    const rows = prep(`SELECT * FROM tickets WHERE ${where.join(' AND ')} ORDER BY id`).all(p);
+    const iso = (ts) => (ts ? new Date(ts).toISOString() : '');
+    const mins = (a, b) => (a && b ? Math.round((b - a) / 60000) : '');
+    // Quote every cell; neutralise spreadsheet formulas in user-supplied text.
+    const cell = (v) => { let x = String(v ?? ''); if (/^[=+\-@\t\r]/.test(x)) x = `'${x}`; return `"${x.replace(/"/g, '""')}"`; };
+    const head = ['Ticket', 'Type', 'Subject', 'Opened by', 'Opened by ID', 'Status', 'Priority', 'Opened', 'First response (min)', 'Claimed by', 'Closed', 'Closed by', 'Time to close (min)', 'Close reason', 'Rating', 'Messages'];
+    const lines = rows.map((t) => [t.id, t.type_name, t.subject, t.user_name, t.user_id, t.status, t.priority, iso(t.created_at), mins(t.created_at, t.first_response_at),
+      t.claimed_by_name, iso(t.closed_at), t.closed_by, mins(t.created_at, t.closed_at), t.close_reason, t.rating, t.message_count].map(cell).join(','));
+    res.set('Content-Type', 'text/csv; charset=utf-8');
+    res.set('Content-Disposition', `attachment; filename="tickets-${new Date().toISOString().slice(0, 10)}-${days}d.csv"`);
+    res.send(`﻿${[head.map(cell).join(','), ...lines].join('\r\n')}\r\n`);
+  });
+
   app.get('/api/tickets', auth, (req, res) => {
     const status = String(req.query.status || 'open');
     const search = String(req.query.q || '').trim().slice(0, 100);

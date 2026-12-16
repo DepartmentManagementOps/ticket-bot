@@ -120,3 +120,28 @@ test('daily backups are written once a day and rotated', async () => {
   await backup.daily();
   assert.equal(backup.status().files.length, 14, 'no second backup the same day');
 });
+
+test('overview and CSV export', async () => {
+  const { q } = require('../src/db');
+  const now = Date.now();
+  const id = Number(q.insertTicket.run({ guild_id: ID.guild, user_id: ID.opener, user_name: 'Opener', user_avatar: '', subject: '=HYPERLINK("x")', type_id: null, type_name: 'Support', answers: '[]', created_at: now - 3 * 3600e3 }).lastInsertRowid);
+  q.setPriority.run('urgent', id);
+
+  const { status, body } = await json(await call('GET', '/api/overview', { user: ADMIN }));
+  assert.equal(status, 200);
+  assert.ok(body.kpi.open >= 1);
+  assert.ok(body.kpi.unanswered >= 1);
+  assert.equal(body.attention[0].id, id, 'urgent and unanswered comes first');
+  assert.equal(body.trend.length, 14);
+  assert.equal(body.trend.at(-1) >= 0, true);
+  assert.equal((await call('GET', '/api/overview', { user: USER })).status, 403, 'staff only');
+
+  const res = await call('GET', '/api/analytics/export.csv?days=7', { user: ADMIN });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type'), /text\/csv/);
+  assert.match(res.headers.get('content-disposition'), /tickets-.*-7d\.csv/);
+  const csv = await res.text();
+  assert.match(csv.split('\r\n')[0], /"Ticket","Type","Subject"/);
+  assert.match(csv, /"'=HYPERLINK\(""x""\)"/, 'formulas are neutralised');
+  assert.equal((await call('GET', '/api/analytics/export.csv', { user: USER })).status, 403);
+});

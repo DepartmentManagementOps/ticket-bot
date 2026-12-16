@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.1.0
+
+### Added
+- **Overview** home page for staff: today's figures, a "needs attention" list, your queue, team workload, a 14-day trend and recent activity, updated live.
+- **Command palette** (`Ctrl K` / `⌘ K`) to jump to tickets, pages, settings tabs and filters, or change the theme.
+- **Wait badges** on tickets with no staff reply yet, in the list, the ticket header and the overview.
+- **CSV export** of tickets from Analytics (spreadsheet formulas in user text are neutralised).
+- Account menu (theme, keyboard shortcuts, sign out) and a keyboard shortcuts dialog (`?`, `G H`, `G A`, `G S`).
+
+### Changed
+- Redesigned sign-in page with a brand panel and a Discord sign-in button.
+- Avatars fall back to coloured initials when a picture is missing or fails to load.
+- Ticket list rows no longer wrap the message count.
+
 ## 2.0.0
 
 Everything is set up on the web dashboard now, and the bot is built to run unattended.

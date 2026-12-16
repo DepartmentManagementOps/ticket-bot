@@ -56,7 +56,25 @@ function md(s) {
     .replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
 }
 
-const defaultAvatar = 'https://cdn.discordapp.com/embed/avatars/0.png';
+// Avatars: the Discord picture, or coloured initials when there is none or it fails to load.
+const AV_COLORS = ['#6f8f52', '#557a96', '#9a6352', '#7d6496', '#4f8f82', '#8f7c45', '#62708a', '#a05f6e'];
+function initialsAvatar(name) {
+  const words = String(name || '?').trim().split(/\s+/).filter(Boolean);
+  const ini = ((words[0]?.[0] || '?') + (words.length > 1 ? words.at(-1)[0] : '')).toUpperCase();
+  let h = 0;
+  for (const c of String(name || '')) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="${AV_COLORS[h % AV_COLORS.length]}"/>`
+    + `<text x="50%" y="50%" dominant-baseline="central" text-anchor="middle" font-family="Helvetica,Arial,sans-serif" font-size="26" font-weight="700" fill="#fff">${esc(ini)}</text></svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+const av = (url, name, cls = '') => `<img class="av-img${cls ? ` ${cls}` : ''}" src="${esc(url || initialsAvatar(name))}" data-name="${esc(name || '')}" alt="" loading="lazy">`;
+document.addEventListener('error', (e) => {
+  const img = e.target;
+  if (img?.tagName === 'IMG' && img.classList.contains('av-img') && !img.dataset.fallback) {
+    img.dataset.fallback = '1';
+    img.src = initialsAvatar(img.dataset.name || img.alt || '?');
+  }
+}, true);
 const fileNo = (id) => String(id).padStart(4, '0');
 const fmtTime = (ts) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 const fmtDay = (ts) => new Date(ts).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
@@ -152,8 +170,11 @@ async function boot() {
   setBrand(state.me.brandName || state.brand);
   $('#login').hidden = true;
   $('#app').hidden = false;
-  $('#me-avatar').src = state.me.avatar;
+  $('#me-avatar').dataset.name = state.me.name;
+  $('#me-avatar').src = state.me.avatar || initialsAvatar(state.me.name);
   $('#me-name').textContent = state.me.name;
+  $('[data-me-name]').textContent = state.me.name;
+  $('[data-me-role]').textContent = state.me.isAdmin ? 'Admin' : state.me.isStaff ? 'Staff' : 'Member';
   document.body.classList.toggle('staff', state.me.isStaff);
   $$('[data-staff]').forEach((el) => (el.hidden = !state.me.isStaff));
   $('#stats').hidden = !state.me.isStaff;
@@ -231,6 +252,12 @@ function matchesFilter(t) {
 }
 
 const RANK = { urgent: 0, high: 1, normal: 2, low: 3 };
+// "No reply · 3h": an open ticket nobody on staff has answered yet. Late after the reminder time (or an hour).
+function waitChip(t, long = false) {
+  const ms = Date.now() - t.created_at;
+  const late = ms > (state.remindMs || 3600_000);
+  return `<span class="chip wait${late ? ' late' : ''}" title="Waiting for a first reply since ${esc(new Date(t.created_at).toLocaleString())}">${long ? 'No reply for ' : 'No reply · '}${ago(t.created_at) === 'now' ? '<1m' : ago(t.created_at)}</span>`;
+}
 function compare(a, b) {
   switch (state.sort) {
     case 'oldest': return a.id - b.id;
@@ -246,11 +273,12 @@ function ticketItem(t) {
   badges.push(prioChip(t.priority));
   const tl = typeLabel(t);
   if (tl) badges.push(`<span class="chip">${esc(tl)}</span>`);
+  if (t.status === 'open' && state.me.isStaff && !t.first_response_at) badges.push(waitChip(t));
   if (t.status === 'open' && t.claimed_by_name) badges.push(`<span class="chip claimed">${t.claimed_by === state.me.id ? 'You' : esc(t.claimed_by_name)}</span>`);
   if (t.rating) badges.push(stars(t.rating));
   const cls = [state.current?.id === t.id ? 'active' : '', state.unread.has(t.id) ? 'unread' : '', t.status === 'open' ? `p-${t.priority || 'normal'}` : ''].join(' ');
   return `<li data-id="${t.id}" class="${cls}">
-    <img class="av-img" src="${esc(t.user_avatar || defaultAvatar)}" alt="" loading="lazy">
+    ${av(t.user_avatar, t.user_name)}
     <div class="li-top"><span>${esc(t.user_name)}</span><span class="file-no">#${fileNo(t.id)} · ${ago(t.last_activity || t.created_at)}</span></div>
     <div class="li-subject">${esc(t.subject)}</div>
     <div class="li-bottom">${badges.join('')}<span class="count" title="Messages">${t.message_count} msg</span></div>
@@ -344,6 +372,7 @@ function setView(view) {
   $('#analytics').hidden = view !== 'analytics';
   $('#settings').hidden = view !== 'settings';
   $('#app').classList.toggle('viewing', view !== 'empty');
+  if (view === 'empty') renderHome();
   const nav = view === 'analytics' ? 'analytics' : view === 'settings' ? 'settings' : 'tickets';
   $$('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.nav === nav));
   if (view !== 'ticket') {
@@ -405,6 +434,7 @@ function renderHeader() {
   const meta = [
     `<span class="chip mono ${t.status}">${t.status}</span>`,
     prioChip(t.priority),
+    open && !t.first_response_at ? waitChip(t, true) : '',
     t.claimed_by_name && open ? `<span class="chip claimed">Claimed by ${t.claimed_by === state.me.id ? 'you' : esc(t.claimed_by_name)}</span>` : '',
     `<span>by ${esc(t.user_name)}</span>`,
     `<span title="${esc(new Date(t.created_at).toLocaleString())}">opened ${ago(t.created_at)}${ago(t.created_at) === 'now' ? '' : ' ago'}</span>`,
@@ -451,7 +481,7 @@ function renderInfo() {
   const recent = (state.detail?.recent || []).map((r) => `<li><a href="#/t/${r.id}">#${fileNo(r.id)} · ${esc(r.subject)}</a><span class="chip mono ${r.status}">${r.status}</span></li>`).join('');
   box.innerHTML = `
     <section>
-      <div class="who"><img class="av-img" src="${esc(t.user_avatar || defaultAvatar)}" alt="">
+      <div class="who">${av(t.user_avatar, t.user_name)}
         <div><b>${esc(t.user_name)}</b><span class="file-no">${esc(t.user_id)}</span></div></div>
       <div class="chips" style="margin-top:8px">
         <span class="chip">${h.total || 1} ticket${h.total === 1 ? '' : 's'} total</span>
@@ -483,7 +513,7 @@ function messageHtml(m, prev) {
   const tag = m.is_note ? '<span class="m-tag">INTERNAL NOTE</span>' : m.is_staff ? '<span class="m-tag">STAFF</span>' : '';
   const cls = ['msg', cont ? 'cont' : '', m.is_note ? 'note' : '', m.deleted ? 'deleted' : ''].filter(Boolean).join(' ');
   return `${html}<div class="${cls}" data-mid="${esc(m.id)}">
-    <img class="av-img" src="${esc(m.author_avatar || defaultAvatar)}" alt="" loading="lazy">
+    ${av(m.author_avatar, m.author_name)}
     <div class="m-body">
       ${cont ? '' : `<div class="m-head"><span class="m-name${m.is_staff ? ' staff' : ''}">${esc(m.author_name)}</span>${tag}<span class="m-time">${fmtTime(m.created_at)}${m.via_web && !m.is_note ? ' · via web' : ''}</span></div>`}
       ${m.content ? `<div class="m-text">${md(m.content)}${m.edited_at ? '<span class="m-edited">(edited)</span>' : ''}${m.deleted ? '<span class="m-edited">(deleted in Discord)</span>' : ''}</div>` : ''}
@@ -710,6 +740,7 @@ $('[data-snip-filter]', snipPop).onkeydown = (e) => {
 snipPop.onclick = (e) => { const b = e.target.closest('[data-snip]'); if (b) insertSnippet(b.dataset.snip); };
 
 // ---------- Keyboard shortcuts ----------
+let gPending = false;
 document.addEventListener('keydown', (e) => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName) || document.activeElement?.isContentEditable;
   if ($('dialog[open]')) return;
@@ -719,10 +750,19 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (typing || e.metaKey || e.ctrlKey || e.altKey) {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#search').focus(); }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); }
     return;
   }
   const k = e.key.toLowerCase();
+  if (e.key === '?') { e.preventDefault(); $('#keys-dlg').showModal(); return; }
+  if (gPending) {
+    gPending = false;
+    if (k === 'h') location.hash = '#/';
+    if (k === 'a' && state.me?.isStaff) location.hash = '#/analytics';
+    if (k === 's' && state.me?.isAdmin) location.hash = '#/settings';
+    return;
+  }
+  if (k === 'g') { gPending = true; setTimeout(() => { gPending = false; }, 1200); return; }
   if (k === '/') { e.preventDefault(); $('#search').focus(); $('#search').select(); }
   if (k === 'j' || k === 'k') {
     if (!state.tickets.length) return;
@@ -784,6 +824,7 @@ async function loadAnalytics() {
   try {
     const p = new URLSearchParams({ days: analytics.days, tz: new Date().getTimezoneOffset() });
     if (analytics.type) p.set('type', analytics.type);
+    $('#a-export').href = `/api/analytics/export.csv?days=${analytics.days}${analytics.type ? `&type=${encodeURIComponent(analytics.type)}` : ''}`;
     d = await api(`/api/analytics?${p}`);
   } catch (e) { body.innerHTML = `<p class="a-empty">${esc(e.message)}</p>`; return; }
   renderAnalytics(d);
@@ -869,7 +910,7 @@ function renderAnalytics(d) {
     <section class="a-block wide">
       <h3>Staff <small>last ${d.days} days</small></h3>
       <table class="tbl"><thead><tr><th>Staff member</th><th class="n">Replies</th><th class="n">Notes</th><th class="n">Claimed</th><th class="n">Closed</th></tr></thead>
-      <tbody>${d.staff.map((s) => `<tr><td><span class="who"><img class="av-img" src="${esc(s.avatar || defaultAvatar)}" alt="">${esc(s.name || s.id)}</span></td>
+      <tbody>${d.staff.map((s) => `<tr><td><span class="who">${av(s.avatar, s.name || s.id)}${esc(s.name || s.id)}</span></td>
         <td class="n">${s.replies}</td><td class="n">${s.notes}</td><td class="n">${s.claimed}</td><td class="n">${s.closed}</td></tr>`).join('') || '<tr><td colspan="5" class="hint">No staff activity yet.</td></tr>'}</tbody></table>
     </section>`;
 }
@@ -1563,6 +1604,7 @@ function connectEvents() {
     }
     if (ev.type === 'message.updated' && state.current?.id === ev.message.ticket_id) replaceMessage(ev.message);
     if (state.me.isStaff && ev.type !== 'message.created' && ev.type !== 'message.updated') loadStats();
+    if (state.view === 'empty') refreshHome();
   };
 }
 
@@ -1639,3 +1681,216 @@ async function renderSystem() {
 }
 $('#sys-refresh').onclick = () => renderSystem();
 $('#audit-more').onclick = () => loadAudit(true).catch((e) => toast(e.message));
+
+
+// ---------- Account menu ----------
+const acctPop = $('#acct-pop');
+$('#acct-btn').onclick = (e) => {
+  e.stopPropagation();
+  acctPop.hidden = !acctPop.hidden;
+  $('#acct-btn').setAttribute('aria-expanded', String(!acctPop.hidden));
+};
+document.addEventListener('click', (e) => {
+  if (!acctPop.hidden && !e.target.closest('#acct-pop, #acct-btn')) { acctPop.hidden = true; $('#acct-btn').setAttribute('aria-expanded', 'false'); }
+});
+$('[data-open-keys]').onclick = () => { acctPop.hidden = true; $('#keys-dlg').showModal(); };
+if (/Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)) $$('kbd[data-mod]').forEach((k) => (k.textContent = '⌘ K'));
+
+// ---------- Overview (home) ----------
+const greeting = () => { const h = new Date().getHours(); return h < 5 ? 'Working late' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening'; };
+const refreshHome = debounce(() => { if (state.view === 'empty') renderHome(); }, 1500);
+
+function homeRow(t) {
+  const badges = [prioChip(t.priority), !t.first_response_at ? waitChip(t) : '', t.claimed_by_name ? `<span class="chip claimed">${t.claimed_by === state.me.id ? 'You' : esc(t.claimed_by_name)}</span>` : '<span class="chip">Unclaimed</span>'];
+  return `<li><a href="#/t/${t.id}">${av(t.user_avatar, t.user_name)}
+    <div class="hr-main"><div class="hr-subject">${esc(t.subject)}</div>
+      <div class="hr-meta"><span class="file-no">#${fileNo(t.id)}</span> · ${esc(t.user_name)}${typeLabel(t) ? ` · ${esc(typeLabel(t))}` : ''}</div></div>
+    <div class="chips hr-chips">${badges.filter(Boolean).join('')}</div></a></li>`;
+}
+
+async function renderHome() {
+  const box = $('#home');
+  if (!state.me) return;
+  if (!state.me.isStaff) {
+    const open = state.tickets.filter((t) => t.status === 'open').length;
+    box.innerHTML = `<div class="home-user">
+      <img class="seal-mark" src="/assets/img/seal.png" alt="" width="104" height="104">
+      <p class="dateline">${esc(state.brand)}</p>
+      <h1 class="page-title">Your tickets</h1>
+      <p class="lead-note">${open ? `You have <b>${open}</b> open ticket${open === 1 ? '' : 's'}. Pick one from the list to read the conversation.` : 'You have no open tickets right now.'}
+        To open a new one, use a ticket panel in the Discord server; it shows up here straight away, with the full conversation and transcript.</p>
+    </div>`;
+    return;
+  }
+  if (!box.dataset.loaded) box.innerHTML = '<div class="home-loading"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>';
+  let d;
+  try { d = await api('/api/overview'); } catch (e) { box.innerHTML = `<p class="a-empty">${esc(e.message)}</p>`; return; }
+  box.dataset.loaded = '1';
+  state.remindMs = d.remindAfterMinutes ? d.remindAfterMinutes * 60_000 : null;
+  const k = d.kpi;
+  const summary = [
+    `<b>${k.open}</b> open`,
+    k.unanswered ? `<b>${k.unanswered}</b> waiting for a first reply` : 'every open ticket has a reply',
+    k.oldestWaiting ? `the oldest has waited <b>${dur(Date.now() - k.oldestWaiting)}</b>` : '',
+  ].filter(Boolean).join(' · ');
+  const tile = (label, value, sub = '', cls = '') => `<div class="${cls}"><dt>${label}</dt><dd>${value}</dd>${sub ? `<span class="hint">${sub}</span>` : ''}</div>`;
+  const days = d.trend.map((v, i) => {
+    const date = new Date(Date.now() - (13 - i) * 864e5);
+    return { v, hi: i === 13, label: date.toLocaleDateString([], { day: 'numeric', month: 'short' }), tipText: `${date.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })}\n${v} opened` };
+  });
+  const maxLoad = Math.max(1, ...d.workload.map((w) => w.n));
+  box.innerHTML = `
+    <header class="home-head">
+      <div>
+        <p class="dateline">${esc(new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' }))} · ${esc(state.brand)}</p>
+        <h1 class="page-title">${greeting()}, ${esc(state.me.name)}</h1>
+        <p class="home-sum">${summary}</p>
+      </div>
+      <div class="home-actions">
+        <a class="btn" href="#" data-home-filter="unclaimed">Unclaimed queue</a>
+        <a class="btn solid" href="#" data-home-filter="mine">My tickets${k.mine ? ` <span class="pill">${k.mine}</span>` : ''}</a>
+      </div>
+    </header>
+    <dl class="record home-kpi">
+      ${tile('Open', k.open)}
+      ${tile('Unanswered', k.unanswered, '', k.unanswered ? 'hot' : '')}
+      ${tile('Unclaimed', k.unclaimed)}
+      ${tile('Opened today', k.openedToday)}
+      ${tile('Closed today', k.closedToday)}
+      ${tile('First response', dur(k.frt7d), 'average, 7 days')}
+      ${tile('Rating', k.rating7d ? `${Number(k.rating7d).toFixed(1)}<small>/ 5</small>` : '—', '7 days')}
+    </dl>
+    <div class="home-grid">
+      <section class="home-sec span2">
+        <div class="block-h"><h2>Needs attention</h2><span class="hint">Urgent and high first, then the longest without a reply</span></div>
+        ${d.attention.length ? `<ul class="home-list">${d.attention.map(homeRow).join('')}</ul>` : '<p class="home-empty">Nothing needs attention. Every open ticket has a reply and nothing is urgent.</p>'}
+      </section>
+      <section class="home-sec">
+        <div class="block-h"><h2>Opened</h2><span class="hint">last 14 days · ${d.trend.reduce((a, b) => a + b, 0)} total</span></div>
+        ${pulse(days, { short: true })}
+      </section>
+      <section class="home-sec span2">
+        <div class="block-h"><h2>My queue</h2><span class="hint">${k.mine} claimed by you</span></div>
+        ${d.mine.length ? `<ul class="home-list">${d.mine.map(homeRow).join('')}</ul>` : '<p class="home-empty">You haven\'t claimed any open tickets. Pick one from <a href="#" data-home-filter="unclaimed">the unclaimed queue</a>.</p>'}
+      </section>
+      <section class="home-sec">
+        <div class="block-h"><h2>Team workload</h2><span class="hint">open tickets claimed</span></div>
+        ${d.workload.length ? `<ul class="load">${d.workload.map((w) => `<li><span class="load-name">${esc(w.name || w.id)}${w.id === state.me.id ? ' <span class="hint">(you)</span>' : ''}</span>
+          <span class="load-bar"><i style="width:${Math.round((w.n / maxLoad) * 100)}%"></i></span><b class="tnum">${w.n}</b></li>`).join('')}</ul>` : '<p class="home-empty">No open tickets are claimed.</p>'}
+      </section>
+      <section class="home-sec span3">
+        <div class="block-h"><h2>Recent activity</h2><span class="hint">latest messages in your tickets</span></div>
+        ${d.activity.length ? `<ul class="feed">${d.activity.map((a) => `<li><a href="#/t/${a.ticket_id}">${av(a.author_avatar, a.author_name)}
+          <div class="feed-main"><div><b>${esc(a.author_name)}</b>${a.is_staff ? ' <span class="m-tag">STAFF</span>' : ''} <span class="hint">in</span> <span class="file-no">#${fileNo(a.ticket_id)}</span> ${esc(a.subject)}</div>
+          <div class="feed-text">${esc(a.content.replace(/\s+/g, ' '))}</div></div>
+          <time class="m-time" title="${esc(new Date(a.created_at).toLocaleString())}">${ago(a.created_at)}</time></a></li>`).join('')}</ul>` : '<p class="home-empty">No messages yet.</p>'}
+      </section>
+    </div>`;
+}
+$('#home').addEventListener('click', (e) => {
+  const f = e.target.closest('[data-home-filter]');
+  if (!f) return;
+  e.preventDefault();
+  $(`#tabs button[data-status="${f.dataset.homeFilter}"]`)?.click();
+  $('#list').scrollTop = 0;
+});
+
+// ---------- Command palette ----------
+const cmdk = $('#cmdk');
+const cmdQ = $('#cmdk-q');
+let cmdItems = [];
+let cmdSel = 0;
+let cmdSeq = 0;
+
+function paletteActions() {
+  const go = (hash, tab) => () => {
+    location.hash = hash;
+    if (tab) setTimeout(() => $(`#s-tabs [data-tab="${tab}"]`)?.click(), 250);
+  };
+  const filter = (status) => () => { location.hash = '#/'; $(`#tabs button[data-status="${status}"]`)?.click(); };
+  const a = [{ group: 'Go to', label: state.me?.isStaff ? 'Overview' : 'My tickets', hint: 'G H', run: go('#/') }];
+  if (state.me?.isStaff) {
+    a.push({ group: 'Go to', label: 'Analytics', hint: 'G A', run: go('#/analytics') });
+    a.push({ group: 'Queue', label: 'Show unclaimed tickets', run: filter('unclaimed') });
+    a.push({ group: 'Queue', label: 'Show tickets claimed by me', run: filter('mine') });
+  }
+  a.push({ group: 'Queue', label: 'Show open tickets', run: filter('open') });
+  a.push({ group: 'Queue', label: 'Show closed tickets', run: filter('closed') });
+  if (state.me?.isAdmin) {
+    for (const [tab, label] of [['general', 'General settings'], ['types', 'Ticket types'], ['panels', 'Panels'], ['snippets', 'Saved replies'], ['blacklist', 'Blacklist'], ['system', 'System, backups and audit log']]) {
+      a.push({ group: 'Settings', label, run: go('#/settings', tab) });
+    }
+  }
+  if (state.me?.isStaff) a.push({ group: 'Actions', label: 'Export tickets as CSV (last 30 days)', run: () => { location.href = '/api/analytics/export.csv?days=30'; } });
+  for (const t of ['light', 'dark', 'auto']) a.push({ group: 'Actions', label: `Theme: ${t[0].toUpperCase()}${t.slice(1)}`, run: () => applyTheme(t) });
+  a.push({ group: 'Actions', label: 'Keyboard shortcuts', hint: '?', run: () => $('#keys-dlg').showModal() });
+  a.push({ group: 'Actions', label: 'Sign out', run: () => $('#logout').click() });
+  return a;
+}
+
+function renderPalette() {
+  let last = '';
+  $('#cmdk-list').innerHTML = cmdItems.length ? cmdItems.map((it, i) => {
+    const head = it.group !== last ? `<li class="cmdk-group" role="presentation">${esc(it.group)}</li>` : '';
+    last = it.group;
+    return `${head}<li role="option" id="cmd-${i}" class="cmdk-item${i === cmdSel ? ' on' : ''}" data-i="${i}" aria-selected="${i === cmdSel}">
+      ${it.avatar !== undefined ? av(it.avatar, it.name) : ''}<span class="cmdk-label">${it.html || esc(it.label)}</span>${it.hint ? `<kbd>${esc(it.hint)}</kbd>` : ''}</li>`;
+  }).join('') : '<li class="cmdk-none">No matches</li>';
+  cmdQ.setAttribute('aria-activedescendant', cmdItems.length ? `cmd-${cmdSel}` : '');
+  $(`#cmd-${cmdSel}`)?.scrollIntoView({ block: 'nearest' });
+}
+
+async function updatePalette() {
+  const seq = ++cmdSeq;
+  const text = cmdQ.value.trim();
+  const low = text.toLowerCase();
+  const actions = paletteActions().filter((a) => !low || a.label.toLowerCase().includes(low) || a.group.toLowerCase().includes(low));
+  const items = [];
+  const num = /^#?(\d{1,7})$/.exec(text);
+  if (num) items.push({ group: 'Tickets', label: `Open ticket #${fileNo(num[1])}`, run: () => { location.hash = `#/t/${Number(num[1])}`; } });
+  cmdItems = [...items, ...actions];
+  cmdSel = 0;
+  renderPalette();
+  if (text.length < 2) return;
+  try {
+    const { tickets } = await api(`/api/tickets?${new URLSearchParams({ status: 'all', q: text, limit: 6, sort: 'activity' })}`);
+    if (seq !== cmdSeq) return;
+    const found = tickets.filter((t) => !num || t.id !== Number(num[1])).map((t) => ({
+      group: 'Tickets', avatar: t.user_avatar || '', name: t.user_name,
+      html: `<span class="file-no">#${fileNo(t.id)}</span> ${esc(t.subject)} <span class="hint">· ${esc(t.user_name)}${t.status === 'closed' ? ' · closed' : ''}</span>`,
+      label: t.subject, run: () => { location.hash = `#/t/${t.id}`; },
+    }));
+    cmdItems = [...items, ...found, ...actions];
+    renderPalette();
+  } catch { /* keep the actions */ }
+}
+
+function openPalette() {
+  if (cmdk.open) return;
+  cmdQ.value = '';
+  cmdk.showModal();
+  updatePalette();
+  cmdQ.focus();
+}
+function runPalette(i) {
+  const it = cmdItems[i];
+  if (!it) return;
+  cmdk.close();
+  it.run();
+}
+$('#cmdk-open').onclick = openPalette;
+cmdQ.addEventListener('input', debounce(updatePalette, 120));
+cmdQ.addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (!cmdItems.length) return;
+    cmdSel = (cmdSel + (e.key === 'ArrowDown' ? 1 : -1) + cmdItems.length) % cmdItems.length;
+    renderPalette();
+  } else if (e.key === 'Enter') { e.preventDefault(); runPalette(cmdSel); }
+});
+$('#cmdk-list').addEventListener('click', (e) => { const li = e.target.closest('[data-i]'); if (li) runPalette(Number(li.dataset.i)); });
+$('#cmdk-list').addEventListener('mousemove', (e) => {
+  const li = e.target.closest('[data-i]');
+  if (li && Number(li.dataset.i) !== cmdSel) { cmdSel = Number(li.dataset.i); $$('.cmdk-item', cmdk).forEach((x) => x.classList.toggle('on', x === li)); }
+});
+cmdk.addEventListener('click', (e) => { if (e.target === cmdk) cmdk.close(); }); // click on the backdrop
