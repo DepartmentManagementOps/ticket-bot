@@ -135,7 +135,11 @@ Once the roster is linked, staff handle tickets on HQ (the roster site) instead 
 
 HQ's server calls this dashboard's API for the person signed in there, signed with `ROSTER_SECRET` (with who they are included in the signature; see `src/hq.js`). Actions need their HQ account linked to their Discord account; without it they can read but not act. HQ learns this server's address from `BASE_URL`, which the bot sends with its ticket stats, so `BASE_URL` must be the public https address.
 
-While **Handle tickets on HQ** is on (Settings → General), this dashboard's pages and the *Dashboard* links in Discord go to HQ. Turn it off to use this dashboard again.
+While **Handle tickets on HQ** is on (Settings → Roster), staff who sign in here, and the *Dashboard* links in Discord, go to HQ. Two groups keep this dashboard:
+- **Discord admins** (Manage Server), as a fallback: if HQ is down or the link breaks, sign in here, handle tickets, and turn the switch off if needed.
+- **Ticket openers**, to read their own tickets. The link in their closing DM comes here, because most openers can't use HQ.
+
+Turn the switch off to send staff back to this dashboard.
 
 ## Check your server first
 Run this on the server, in the project folder, after `npm ci`:

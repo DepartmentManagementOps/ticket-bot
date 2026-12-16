@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.3.0
+
+### Added
+- **Tickets on HQ**: staff handle tickets on the DMO Roster site (Admin ▸ Tickets, and a Tickets tab in the DMO and CPM offices), through signed calls to this dashboard's API. Ticket types can be given to offices from a lowest office rank.
+- **Handle tickets on HQ** switch (Settings → Roster).
+
+### Changed
+- While HQ is the desk, Discord admins can still sign in to this dashboard, so tickets and the switch stay reachable if HQ is down.
+- Ticket openers can still sign in to read their own tickets, and the link in their closing DM opens this dashboard instead of HQ.
+
 ## 2.2.0
 
 ### Added

@@ -56,13 +56,12 @@ module.exports = function startWeb(bot) {
     try { db.prepare('SELECT 1').get(); } catch { dbOk = false; }
     res.status(dbOk ? 200 : 503).json({ ok: dbOk, version, uptime: Math.round((Date.now() - STARTED) / 1000), db: dbOk, discord: bot.isReady(), discordError: bot.status?.error || null });
   });
-  app.get('/api/config', (req, res) => res.json({ brandName: bot.brandName(), discord: bot.isReady(), discordError: bot.status?.error || null }));
+  app.get('/api/config', (req, res) => res.json({ brandName: bot.brandName(), discord: bot.isReady(), discordError: bot.status?.error || null, hqDesk: hq.retired() ? hq.deskUrl() : null }));
 
   // ---------- Discord OAuth2 login ----------
   const redirectUri = `${cfg.baseUrl}/auth/callback`;
 
   app.get('/auth/login', (req, res) => {
-    if (hq.retired()) return res.redirect(hq.deskUrl());   // tickets are handled on HQ
     const state = crypto.randomBytes(16).toString('hex');
     req.session.state = state;
     const p = new URLSearchParams({ client_id: cfg.clientId, redirect_uri: redirectUri, response_type: 'code', scope: 'identify', state });
@@ -91,6 +90,8 @@ module.exports = function startWeb(bot) {
           ? `https://cdn.discordapp.com/avatars/${u.id}/${u.avatar}.png?size=64`
           : `https://cdn.discordapp.com/embed/avatars/${Number((BigInt(u.id) >> 22n) % 6n)}.png`,
       };
+      // Staff handle tickets on HQ while it is the desk; admins and openers stay here (src/hq.js).
+      if (hq.retired() && hq.sendToHq(await bot.getAccess(u.id))) return res.redirect(hq.deskUrl());
       res.redirect('/');
     } catch (err) {
       console.error('OAuth error:', err.message);
@@ -111,12 +112,13 @@ module.exports = function startWeb(bot) {
       req.isStaff = access.isStaff(req.access);
       return next();
     }
-    if (hq.retired()) return res.status(401).json({ error: 'Tickets are handled on HQ', hq: hq.deskUrl() });
     const user = req.session?.user;
     if (!user) return res.status(401).json({ error: 'Not logged in' });
     req.user = user;
     req.access = await bot.getAccess(user.id);
     req.isStaff = access.isStaff(req.access);
+    // While HQ is the desk, staff use it; Discord admins (the fallback) and openers (their own tickets) stay here.
+    if (hq.sendToHq(req.access)) return res.status(403).json({ error: 'Tickets are handled on HQ', hq: hq.deskUrl() });
     next();
   }
   const admin = (req, res, next) => (req.access.admin ? next() : res.status(403).json({ error: 'Requires Manage Server permission' }));
@@ -642,8 +644,6 @@ module.exports = function startWeb(bot) {
   });
 
   // ---------- Static dashboard ----------
-  // While HQ is the desk, the dashboard's pages send people there.
-  app.get(['/', '/index.html'], (req, res, next) => (hq.retired() ? res.redirect(hq.deskUrl()) : next()));
   const pub = path.join(__dirname, '..', 'public');
   app.use(express.static(pub, {
     maxAge: '1h',

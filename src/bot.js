@@ -588,7 +588,8 @@ async function closeTicket(ticketId, closer, reason = null) {
 
   // DM the opener (DMs may be closed). Offer a rating unless they closed it as staff.
   if (!dmOnClose && !ratings) return true;
-  const dm = { embeds: dmOnClose ? [summary] : [] };
+  // The opener's copy links to this dashboard, where they can read their own tickets (HQ is for staff).
+  const dm = { embeds: dmOnClose ? [EmbedBuilder.from(summary).setDescription(`[View transcript](${require('./hq').localUrl(ticketId)})`)] : [] };
   if (dmOnClose && dmTranscript) {
     const html = renderTranscript(closed, q.messages.all(ticketId), { includeNotes: false, brand: brandName() });
     dm.files = [new AttachmentBuilder(Buffer.from(html, 'utf8'), { name: `ticket-${String(ticketId).padStart(4, '0')}.html` })];

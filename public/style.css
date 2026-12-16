@@ -720,3 +720,9 @@ input[type=checkbox] { accent-color: var(--sage-ink); width: 15px; height: 15px;
 .roster-dir .kv dd { margin: 0; overflow-wrap: anywhere; }
 #roster-form { margin-top: 14px; }
 .todo ol { margin: 6px 0 0 18px; display: grid; gap: 4px; }
+
+/* HQ desk (v2.3) */
+.banner-info { padding: 8px 16px; background: var(--info-wash); color: var(--info); border-bottom: 1px solid var(--info-line); font-size: .875rem; text-align: center; }
+.banner-info a { color: inherit; font-weight: 600; }
+.hq-note { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--rule); }
+.hq-note a { color: var(--ink); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }

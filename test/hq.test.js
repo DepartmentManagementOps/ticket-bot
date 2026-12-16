@@ -1,6 +1,6 @@
 // HQ desk: signed calls from HQ for the staff member signed in there, office rules on ticket types, and the
 // dashboard handing over to HQ while it is the desk (src/hq.js).
-const { ID } = require('./helpers');
+const { ID, sessionCookie } = require('./helpers');
 process.env.ROSTER_SECRET = 'h'.repeat(40);
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
@@ -30,7 +30,9 @@ const DEPT_RANKS = {
 let rosterServer, rosterBase, web, base;
 const bot = {
   isReady: () => true, status: { error: null }, brandName: () => 'Test',
-  getAccess: async (id) => ({ ...access.NONE, userId: id }),
+  // ID.admin has Manage Server; ID.person has the General type's role (staff); anyone else is a ticket opener.
+  getAccess: async (id) => (id === ID.admin ? { admin: true, all: true, roleIds: [], userId: id }
+    : { ...access.NONE, roleIds: id === ID.person ? [ID.modRole] : [], userId: id }),
 };
 before(async () => {
   rosterServer = http.createServer((req, res) => {
@@ -110,16 +112,33 @@ test('signed HQ calls: refused when tampered, stale or unlinked', async () => {
   assert.match((await act.json()).error, /Link your HQ account/);
 });
 
-test('while HQ is the desk, the dashboard sends people there', async () => {
+test('while HQ is the desk, staff are sent there; admins and openers keep this dashboard', async () => {
   assert.equal(hq.retired(), true);
   assert.equal(hq.deskUrl(12), `${rosterBase}/tickets/12`);
-  const home = await fetch(base + '/', { redirect: 'manual' });
-  assert.equal(home.status, 302);
-  assert.equal(home.headers.get('location'), `${rosterBase}/tickets`);
-  assert.equal((await fetch(base + '/api/me')).status, 401);
-  // Turned off: the dashboard is back.
+  assert.equal(hq.localUrl(12), 'http://localhost/#/t/12');
+  const as = (id) => ({ headers: { Cookie: sessionCookie({ id, name: 'x', avatar: '' }), 'X-Requested-With': 'fetch' } });
+  // The page and sign-in stay up, and say where staff go.
+  assert.equal((await fetch(base + '/', { redirect: 'manual' })).status, 200);
+  assert.equal((await (await fetch(base + '/api/config')).json()).hqDesk, `${rosterBase}/tickets`);
+  // Staff who aren't admins are sent to HQ.
+  const staffMe = await fetch(base + '/api/me', as(ID.person));
+  assert.equal(staffMe.status, 403);
+  assert.equal((await staffMe.json()).hq, `${rosterBase}/tickets`);
+  // Discord admins keep the dashboard (the fallback if HQ is down), settings included.
+  const adminMe = await fetch(base + '/api/me', as(ID.admin));
+  assert.equal(adminMe.status, 200);
+  assert.equal((await adminMe.json()).isAdmin, true);
+  assert.equal((await fetch(base + '/api/admin/settings', as(ID.admin))).status, 200);
+  // Openers can still read their own tickets.
+  const opener = await fetch(base + '/api/me', as(ID.opener));
+  assert.equal(opener.status, 200);
+  assert.equal((await opener.json()).isStaff, false);
+  assert.equal((await fetch(base + '/api/tickets', as(ID.opener))).status, 200);
+  // Turned off: everyone is back on this dashboard.
   settings.update({ hqDesk: false });
   assert.equal(hq.retired(), false);
   assert.equal(hq.deskUrl(12), 'http://localhost/#/t/12');
+  assert.equal((await fetch(base + '/api/me', as(ID.person))).status, 200);
+  assert.equal((await (await fetch(base + '/api/config')).json()).hqDesk, null);
   settings.update({ hqDesk: true });
 });

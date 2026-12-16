@@ -33,6 +33,8 @@ async function api(url, opts = {}) {
   });
   if (res.status === 401) { showLogin(); throw new Error('Not logged in'); }
   const data = await res.json().catch(() => ({}));
+  // Staff handle tickets on HQ while it is the desk.
+  if (res.status === 403 && data.hq) { location.href = data.hq; throw new Error('HANDLED_ON_HQ'); }
   if (!res.ok) throw new Error(data.error || res.statusText);
   return data;
 }
@@ -159,12 +161,23 @@ function showDiscordStatus(c) {
   el.textContent = c.discordError ? `The bot can't connect to Discord: ${c.discordError}` : '';
 }
 
+// While HQ is the desk: staff are pointed there; admins see that this dashboard is the fallback.
+function showHqDesk(url) {
+  state.hqDesk = url || null;
+  const note = $('#hq-note');
+  note.hidden = !url;
+  if (url) $('a', note).href = url;
+  const bar = $('#hq-banner');
+  bar.hidden = !url || !state.me?.isAdmin;
+  if (url) $('a', bar).href = url;
+}
+
 async function boot() {
-  api('/api/config').then((c) => { setBrand(c.brandName); showDiscordStatus(c); }).catch(() => {});
+  api('/api/config').then((c) => { setBrand(c.brandName); showDiscordStatus(c); showHqDesk(c.hqDesk); }).catch(() => {});
   try {
     state.me = await api('/api/me');
   } catch (err) {
-    if (err.message !== 'Not logged in') showBootError(err instanceof TypeError ? 'The server is not responding. Is the bot running?' : err.message);
+    if (err.message !== 'Not logged in' && err.message !== 'HANDLED_ON_HQ') showBootError(err instanceof TypeError ? 'The server is not responding. Is the bot running?' : err.message);
     return;
   }
   setBrand(state.me.brandName || state.brand);
@@ -176,6 +189,7 @@ async function boot() {
   $('[data-me-name]').textContent = state.me.name;
   $('[data-me-role]').textContent = state.me.isAdmin ? 'Admin' : state.me.isStaff ? 'Staff' : 'Member';
   document.body.classList.toggle('staff', state.me.isStaff);
+  showHqDesk(state.hqDesk);
   $$('[data-staff]').forEach((el) => (el.hidden = !state.me.isStaff));
   $('#stats').hidden = !state.me.isStaff;
   $('#settings-link').hidden = !state.me.isAdmin;
@@ -1794,6 +1808,7 @@ function renderRoster() {
   f.elements.rosterUrl.value = settings.values.rosterUrl || '';
   f.elements.rosterCard.checked = !!settings.values.rosterCard;
   f.elements.rosterStats.checked = !!settings.values.rosterStats;
+  f.elements.hqDesk.checked = settings.values.hqDesk !== false;
   f.querySelector('[data-saved]').textContent = '';
   const tile = (label, value, sub = '', cls = '') => `<div class="sheet sys-tile ${cls}"><span class="hint">${label}</span><b>${value}</b>${sub ? `<span class="hint">${sub}</span>` : ''}</div>`;
   const sy = r.sync || {};
@@ -1827,7 +1842,7 @@ $('#roster-form').onsubmit = async (e) => {
   const btn = e.target.querySelector('button[type=submit]');
   btn.disabled = true;
   try {
-    const out = await api('/api/admin/settings', { method: 'PUT', body: JSON.stringify({ rosterUrl: F.rosterUrl.value.trim().replace(/\/+$/, '') || null, rosterCard: F.rosterCard.checked, rosterStats: F.rosterStats.checked }) });
+    const out = await api('/api/admin/settings', { method: 'PUT', body: JSON.stringify({ rosterUrl: F.rosterUrl.value.trim().replace(/\/+$/, '') || null, rosterCard: F.rosterCard.checked, rosterStats: F.rosterStats.checked, hqDesk: F.hqDesk.checked }) });
     settings.values = out.values;
     await new Promise((ok) => setTimeout(ok, 1500)); // the bot syncs straight after a change
     await loadRoster();

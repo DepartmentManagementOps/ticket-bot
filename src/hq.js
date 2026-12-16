@@ -14,8 +14,10 @@
 // plus everything for HQ admins. In an office, only the ticket types given to that office are shown (the type's
 // roster rule, "offices"). Without a linked Discord account they can read but not act.
 //
-// While HQ is linked (Settings → Roster) and "Handle tickets on HQ" is on, this dashboard's own pages and sign-in
-// send people to HQ, and the "Dashboard" links in Discord open the ticket there.
+// While HQ is linked (Settings → Roster) and "Handle tickets on HQ" is on, staff are sent to HQ: on signing in here,
+// from this dashboard's API, and by the "Dashboard" links in Discord. Two groups still use this dashboard:
+//   • Discord admins (Manage Server), so the tickets and the switch stay reachable if HQ is down or the link breaks;
+//   • ticket openers, to read their own tickets (the link in their closing DM comes here, not to HQ).
 const crypto = require('crypto');
 const cfg = require('./config');
 const settings = require('./settings');
@@ -31,7 +33,10 @@ const hqBase = () => String(settings.get().rosterUrl || '').replace(/\/+$/, '');
 // HQ is the desk: linked, and the switch is on.
 const retired = () => roster.configured() && settings.get().hqDesk !== false;
 // Where a ticket opens: HQ's /tickets/<id> (it sends them to the office or Admin side that has it), else this dashboard.
-const deskUrl = (id) => (retired() ? `${hqBase()}/tickets${id ? `/${id}` : ''}` : `${cfg.baseUrl}/${id ? `#/t/${id}` : ''}`);
+const localUrl = (id) => `${cfg.baseUrl}/${id ? `#/t/${id}` : ''}`;   // this dashboard (openers, admins' fallback)
+const deskUrl = (id) => (retired() ? `${hqBase()}/tickets${id ? `/${id}` : ''}` : localUrl(id));
+// A session user of this dashboard who belongs on HQ instead: staff who aren't Discord admins.
+const sendToHq = (acc) => retired() && !acc.admin && access.isStaff(acc);
 
 function same(a, b) {
   const x = Buffer.from(String(a)), y = Buffer.from(String(b));
@@ -80,4 +85,4 @@ async function accessFor(hq, bot) {
   return { admin: false, all: false, roleIds: a.roleIds || [], userId: a.userId || hq.id || null, only: new Set(only) };
 }
 
-module.exports = { verify, accessFor, retired, deskUrl, hqBase, officesOf };
+module.exports = { verify, accessFor, retired, deskUrl, localUrl, sendToHq, hqBase, officesOf };
