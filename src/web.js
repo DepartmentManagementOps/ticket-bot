@@ -15,6 +15,7 @@ const audit = require('./audit');
 const backup = require('./backup');
 const roster = require('./roster');
 const hq = require('./hq');
+const tags = require('./tags');
 const fs = require('fs');
 const { version } = require('../package.json');
 const STARTED = Date.now();
@@ -23,7 +24,7 @@ const SNOWFLAKE = /^\d{17,20}$/;
 const PRIORITY_RANK = `CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END`;
 
 const parseAtt = (m) => ({ ...m, attachments: typeof m.attachments === 'string' ? JSON.parse(m.attachments || '[]') : m.attachments || [] });
-const parseTicket = (t) => (t ? { ...t, answers: t.answers ? JSON.parse(t.answers) : null } : t);
+const parseTicket = (t) => (t ? { ...t, answers: t.answers ? JSON.parse(t.answers) : null, tags: tags.parse(t.tags) } : t);
 
 module.exports = function startWeb(bot) {
   const app = express();
@@ -33,7 +34,11 @@ module.exports = function startWeb(bot) {
   // Gzip everything except the live event stream (compression would buffer it).
   app.use(compression({ filter: (req, res) => req.path !== '/api/events' && compression.filter(req, res) }));
   // The raw body is kept for HQ's signed calls (src/hq.js).
-  app.use(express.json({ limit: '32kb', verify: (req, res, buf) => { req.rawBody = buf; } }));
+  // Replies with files (HQ sends them base64 in JSON: up to 8 MB of files) get a bigger allowance than the rest.
+  const keepRaw = (req, res, buf) => { req.rawBody = buf; };
+  const jsonSmall = express.json({ limit: '32kb', verify: keepRaw });
+  const jsonFiles = express.json({ limit: '12mb', verify: keepRaw });
+  app.use((req, res, next) => (req.method === 'POST' && /^\/api\/tickets\/\d+\/messages$/.test(req.path) ? jsonFiles : jsonSmall)(req, res, next));
   app.use(cookieSession({
     name: 'tk', keys: [cfg.sessionSecret], maxAge: 7 * 24 * 3600 * 1000,
     httpOnly: true, sameSite: 'lax',
@@ -157,6 +162,22 @@ module.exports = function startWeb(bot) {
   const openOnly = (req, res, next) => (req.ticket.status === 'open' ? next() : res.status(400).json({ error: 'Ticket is closed' }));
   const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
+  // Files sent with a reply: [{ name, data: base64 }] → [{ name, data: Buffer }], or an error message.
+  function readFiles(raw) {
+    if (raw === undefined || raw === null) return [];
+    if (!Array.isArray(raw) || raw.length > 4) return 'Up to 4 files at a time';
+    let total = 0;
+    const out = [];
+    for (const f of raw) {
+      const name = String(f?.name || '').replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_').trim().slice(-100);
+      const data = typeof f?.data === 'string' && /^[A-Za-z0-9+/]*={0,2}$/.test(f.data) ? Buffer.from(f.data, 'base64') : null;
+      if (!name || !data || !data.length) return 'A file is empty or unreadable';
+      total += data.length;
+      out.push({ name, data });
+    }
+    return total > 8 * 1024 * 1024 ? 'Files can be 8 MB at most, together' : out;
+  }
+
   // SQL fragment limiting tickets to what this user may see.
   function scope(req, p, col = '') {
     const ids = access.typeIds(req.access);
@@ -189,6 +210,7 @@ module.exports = function startWeb(bot) {
       SELECT
         COALESCE(SUM(status = 'open'), 0)                                        AS open,
         COALESCE(SUM(status = 'open' AND claimed_by IS NULL), 0)                 AS unclaimed,
+        COALESCE(SUM(status = 'open' AND first_response_at IS NULL), 0)          AS unanswered,
         COALESCE(SUM(status = 'open' AND priority IN ('high', 'urgent')), 0)     AS urgent,
         COALESCE(SUM(status = 'closed' AND closed_at > @since), 0)               AS closed24h,
         AVG(CASE WHEN created_at > @week AND first_response_at IS NOT NULL THEN first_response_at - created_at END) AS frt7d,
@@ -240,14 +262,15 @@ module.exports = function startWeb(bot) {
     const p = { guild: cfg.guildId, from: Date.now() - days * 864e5 };
     const where = [`guild_id = @guild`, scope(req, p), 'created_at >= @from'];
     if (req.query.type) { where.push('type_id = @type'); p.type = Number(req.query.type); }
+    if (req.query.tag) { where.push(`EXISTS (SELECT 1 FROM json_each(COALESCE(tickets.tags, '[]')) WHERE value = @tag COLLATE NOCASE)`); p.tag = String(req.query.tag).slice(0, 40); }
     const rows = prep(`SELECT * FROM tickets WHERE ${where.join(' AND ')} ORDER BY id`).all(p);
     const iso = (ts) => (ts ? new Date(ts).toISOString() : '');
     const mins = (a, b) => (a && b ? Math.round((b - a) / 60000) : '');
     // Quote every cell; neutralise spreadsheet formulas in user-supplied text.
     const cell = (v) => { let x = String(v ?? ''); if (/^[=+\-@\t\r]/.test(x)) x = `'${x}`; return `"${x.replace(/"/g, '""')}"`; };
-    const head = ['Ticket', 'Type', 'Subject', 'Opened by', 'Opened by ID', 'Status', 'Priority', 'Opened', 'First response (min)', 'Claimed by', 'Closed', 'Closed by', 'Time to close (min)', 'Close reason', 'Rating', 'Messages'];
+    const head = ['Ticket', 'Type', 'Subject', 'Opened by', 'Opened by ID', 'Status', 'Priority', 'Opened', 'First response (min)', 'Claimed by', 'Closed', 'Closed by', 'Time to close (min)', 'Close reason', 'Rating', 'Messages', 'Tags'];
     const lines = rows.map((t) => [t.id, t.type_name, t.subject, t.user_name, t.user_id, t.status, t.priority, iso(t.created_at), mins(t.created_at, t.first_response_at),
-      t.claimed_by_name, iso(t.closed_at), t.closed_by, mins(t.created_at, t.closed_at), t.close_reason, t.rating, t.message_count].map(cell).join(','));
+      t.claimed_by_name, iso(t.closed_at), t.closed_by, mins(t.created_at, t.closed_at), t.close_reason, t.rating, t.message_count, tags.parse(t.tags).join(', ')].map(cell).join(','));
     res.set('Content-Type', 'text/csv; charset=utf-8');
     res.set('Content-Disposition', `attachment; filename="tickets-${new Date().toISOString().slice(0, 10)}-${days}d.csv"`);
     res.send(`﻿${[head.map(cell).join(','), ...lines].join('\r\n')}\r\n`);
@@ -265,6 +288,7 @@ module.exports = function startWeb(bot) {
     if (status === 'mine') { where.push(`status = 'open' AND claimed_by = @me`); p.me = req.user.id; }
     if (req.query.type) { where.push('type_id = @type'); p.type = Number(req.query.type); }
     if (PRIORITIES.includes(req.query.priority)) { where.push('priority = @prio'); p.prio = req.query.priority; }
+    if (req.query.tag) { where.push(`EXISTS (SELECT 1 FROM json_each(COALESCE(tickets.tags, '[]')) WHERE value = @tag COLLATE NOCASE)`); p.tag = String(req.query.tag).slice(0, 40); }
     if (search) {
       const inMessages = search.length >= 3
         ? ` OR EXISTS (SELECT 1 FROM messages m WHERE m.ticket_id = tickets.id AND m.is_note = 0 AND m.content LIKE @s ESCAPE '\\')`
@@ -306,10 +330,15 @@ module.exports = function startWeb(bot) {
 
   app.post('/api/tickets/:id/messages', csrf, auth, limit, loadTicket, handler, openOnly, wrap(async (req, res) => {
     const content = String(req.body?.content || '').trim();
-    if (!content || content.length > 2000) return res.status(400).json({ error: 'Message must be 1–2000 characters' });
-    if (req.body?.note) return res.json({ message: parseAtt(bot.addNote(req.ticket.id, req.user, content)) });
+    const files = readFiles(req.body?.files);
+    if (typeof files === 'string') return res.status(400).json({ error: files });
+    if (content.length > 2000 || (!content && !files.length)) return res.status(400).json({ error: 'Message must be 1–2000 characters' });
+    if (req.body?.note) {
+      if (files.length) return res.status(400).json({ error: 'Notes can’t carry files' });
+      return res.json({ message: parseAtt(bot.addNote(req.ticket.id, req.user, content)) });
+    }
     try {
-      const msg = await bot.sendFromWeb(req.ticket.id, req.user, content);
+      const msg = await bot.sendFromWeb(req.ticket.id, req.user, content, files);
       res.json({ message: parseAtt(msg) });
     } catch (err) {
       res.status(502).json({ error: `Discord error: ${err.message}` });
@@ -352,6 +381,46 @@ module.exports = function startWeb(bot) {
     res.status(ok ? 200 : 400).json(ok ? { ok } : { error: 'Already closed' });
   }));
 
+  app.post('/api/tickets/:id/reopen', csrf, auth, limit, loadTicket, handler, wrap(async (req, res) => {
+    if (req.ticket.status !== 'closed') return res.status(400).json({ error: 'The ticket is open' });
+    const ok = await bot.reopenTicket(req.ticket.id, req.user);
+    res.status(ok ? 200 : 400).json(ok ? { ok } : { error: 'Could not reopen it' });
+  }));
+
+  // People added by hand (the opener and the type's team are there anyway).
+  app.get('/api/tickets/:id/people', auth, loadTicket, handler, wrap(async (req, res) => res.json({ people: await bot.ticketPeople(req.ticket.id) })));
+  app.post('/api/tickets/:id/people', csrf, auth, limit, loadTicket, handler, openOnly, wrap(async (req, res) => {
+    const id = String(req.body?.user_id || '');
+    if (!SNOWFLAKE.test(id)) return res.status(400).json({ error: 'Pick someone from the server' });
+    const r = await bot.setPerson(req.ticket.id, req.user, id, req.body?.add !== false);
+    res.status(r === true ? 200 : 400).json(r === true ? { ok: true } : { error: r });
+  }));
+
+  // Assign: who can take it (its team), and giving it to one of them.
+  app.get('/api/tickets/:id/handlers', auth, loadTicket, handler, wrap(async (req, res) => res.json({ handlers: await bot.ticketHandlers(req.ticket.id) })));
+  app.post('/api/tickets/:id/assign', csrf, auth, limit, loadTicket, handler, openOnly, wrap(async (req, res) => {
+    const id = String(req.body?.user_id || '');
+    const to = (await bot.ticketHandlers(req.ticket.id)).find((h) => h.id === id) || (id === req.user.id ? { id, name: req.user.name } : null);
+    if (!to) return res.status(400).json({ error: 'They aren’t on this ticket type’s team' });
+    const ok = await bot.assignTicket(req.ticket.id, req.user, to);
+    res.status(ok ? 200 : 400).json(ok ? { ok } : { error: 'Could not assign it' });
+  }));
+
+  app.post('/api/tickets/:id/tags', csrf, auth, limit, loadTicket, handler, (req, res) => {
+    const list = tags.pick(req.body?.tags);
+    if (!list) return res.status(400).json({ error: `At most ${tags.MAX_ON_TICKET} tags on a ticket` });
+    bot.tagTicket(req.ticket.id, req.user, list);
+    res.json({ ok: true, tags: list });
+  });
+
+  app.get('/api/tags', auth, (req, res) => res.json({ tags: tags.list() }));
+  // People pickers for staff (adding someone to a ticket).
+  app.get('/api/members', auth, staff, wrap(async (req, res) => {
+    const v = String(req.query.q || '').trim();
+    if (SNOWFLAKE.test(v)) { const u = await bot.lookupUser(v); return res.json({ members: u ? [u] : [] }); }
+    res.json({ members: v.length >= 2 ? await bot.searchMembers(v) : [] });
+  }));
+
   // ---------- Analytics ----------
   app.get('/api/analytics', auth, staff, (req, res) => {
     const days = [7, 14, 30, 90].includes(Number(req.query.days)) ? Number(req.query.days) : 14;
@@ -359,9 +428,10 @@ module.exports = function startWeb(bot) {
     const DAY = 864e5;
     const todayIdx = Math.floor((Date.now() - tzMs) / DAY);
     const since = (todayIdx - days + 1) * DAY + tzMs;
-    const p = { guild: cfg.guildId, since, tz: tzMs, type: req.query.type ? Number(req.query.type) : null };
-    const where = `guild_id = @guild AND ${scope(req, p)} AND (@type IS NULL OR type_id = @type)`;
-    const whereT = `t.guild_id = @guild AND ${scope(req, p, 't.')} AND (@type IS NULL OR t.type_id = @type)`;
+    const p = { guild: cfg.guildId, since, tz: tzMs, type: req.query.type ? Number(req.query.type) : null, tag: req.query.tag ? String(req.query.tag).slice(0, 40) : null };
+    const tagged = (t) => `(@tag IS NULL OR EXISTS (SELECT 1 FROM json_each(COALESCE(${t}tags, '[]')) WHERE value = @tag COLLATE NOCASE))`;
+    const where = `guild_id = @guild AND ${scope(req, p)} AND (@type IS NULL OR type_id = @type) AND ${tagged('tickets.')}`;
+    const whereT = `t.guild_id = @guild AND ${scope(req, p, 't.')} AND (@type IS NULL OR t.type_id = @type) AND ${tagged('t.')}`;
 
     const series = new Map();
     for (let d = todayIdx - days + 1; d <= todayIdx; d++) series.set(d, { day: d * DAY + tzMs, opened: 0, closed: 0 });
@@ -393,6 +463,13 @@ module.exports = function startWeb(bot) {
         AVG(rating) AS avg_rating
       FROM tickets WHERE ${where} AND created_at >= @since GROUP BY type_id ORDER BY opened DESC`).all(p);
 
+    const byTag = prep(`
+      SELECT j.value AS tag, COUNT(*) AS opened,
+        AVG(CASE WHEN tickets.first_response_at IS NOT NULL THEN tickets.first_response_at - tickets.created_at END) AS avg_first_response,
+        AVG(CASE WHEN tickets.closed_at IS NOT NULL THEN tickets.closed_at - tickets.created_at END) AS avg_resolution
+      FROM tickets, json_each(COALESCE(tickets.tags, '[]')) j
+      WHERE ${where} AND tickets.created_at >= @since GROUP BY j.value ORDER BY opened DESC`).all(p);
+
     // Staff: replies sent, tickets claimed and closed in the window.
     const staffMap = new Map();
     const row = (id, name, avatar) => {
@@ -419,7 +496,7 @@ module.exports = function startWeb(bot) {
     for (const r of prep(`SELECT CAST(((created_at - @tz) % 86400000) / 3600000 AS INTEGER) AS h, COUNT(*) AS n FROM tickets
         WHERE ${where} AND created_at >= @since GROUP BY h`).all(p)) if (r.h >= 0 && r.h < 24) hours[r.h] = r.n;
 
-    res.json({ days, series: [...series.values()], totals, ratingDist, byType, staff: staffRows, hours });
+    res.json({ days, series: [...series.values()], totals, ratingDist, byType, byTag, staff: staffRows, hours });
   });
 
   // ---------- Saved replies ----------
@@ -607,11 +684,27 @@ module.exports = function startWeb(bot) {
     res.json({ entries: audit.list({ before, limit: 50 }) });
   });
 
+  app.put('/api/admin/tags', csrf, auth, admin, (req, res) => {
+    const before = tags.list();
+    const r = tags.save(req.body?.tags);
+    if (r.error) return res.status(400).json(r);
+    log(req, 'tags.update', null, { tags: [before.join(', ') || 'none', r.tags.join(', ') || 'none'] });
+    res.json(r);
+  });
+
   // A fresh, consistent copy of the database. Keep it private: it holds every transcript.
+  // ?as=json: { name, size, data (base64) } for HQ, whose calls carry JSON (up to 20 MB).
   app.get('/api/admin/backup', auth, admin, wrap(async (req, res) => {
     const file = await backup.forDownload();
     log(req, 'backup.download');
     const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+    if (req.query.as === 'json') {
+      try {
+        const size = fs.statSync(file).size;
+        if (size > 20 * 1024 * 1024) return res.status(413).json({ error: `The backup is ${Math.ceil(size / 1048576)} MB, too big to send through HQ. Download it from the bot’s dashboard.` });
+        return res.json({ name: `tickets-backup-${stamp}.db`, size, data: fs.readFileSync(file).toString('base64') });
+      } finally { fs.rm(file, { force: true }, () => {}); }
+    }
     res.download(file, `tickets-backup-${stamp}.db`, () => fs.rm(file, { force: true }, () => {}));
   }));
 

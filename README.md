@@ -131,6 +131,7 @@ Calls are signed with HMAC-SHA256 over the timestamp, method, path and body, and
 Once the roster is linked, staff handle tickets on HQ (the roster site) instead of this dashboard:
 - **Admin ▸ Tickets** on HQ: every ticket, analytics, and all the settings (ticket types, panels, saved replies, blacklist, general settings).
 - **DMO and CPM offices** on HQ: a Tickets tab with the ticket types given to that office.
+- On HQ staff can also reopen tickets, add or remove people, assign a ticket to someone on its team, send files with replies and tag tickets; admins keep the tag list and can download a backup.
 - A ticket type is given to offices in its access settings (**Offices**), each from a lowest office rank (e.g. DMO from *Data Operator*). Its Discord roles, named people and roster rank limit still apply too.
 
 HQ's server calls this dashboard's API for the person signed in there, signed with `ROSTER_SECRET` (with who they are included in the signature; see `src/hq.js`). Actions need their HQ account linked to their Discord account; without it they can read but not act. HQ learns this server's address from `BASE_URL`, which the bot sends with its ticket stats, so `BASE_URL` must be the public https address.

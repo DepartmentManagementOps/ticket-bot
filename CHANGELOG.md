@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.4.0
+
+### Added
+- **Reopen** a closed ticket (`POST /api/tickets/:id/reopen`): the same channel if the close delay hasn't run out, else a new one with the opener and the team; the opener is pinged. The close details and rating are cleared.
+- **People on a ticket** from HQ: list the people added by hand (`GET /api/tickets/:id/people`), add or remove one (`POST …/people`), and a staff member search (`GET /api/members`).
+- **Assign** a ticket to someone on its type's team (`GET /api/tickets/:id/handlers`, `POST …/assign`); they're pinged in the channel.
+- **Files with replies** from HQ: up to 4 files, 8 MB together, base64 in `files` on `POST /api/tickets/:id/messages` (that route alone takes bodies up to 12 MB).
+- **Tags**: an admin-kept list (`GET /api/tags`, `PUT /api/admin/tags`, renames and removals carry to tickets), up to 5 per ticket (`POST /api/tickets/:id/tags`), a `tag` filter on the ticket list, analytics (`byTag`) and the CSV export, and a Tags column in the CSV.
+- `unanswered` in `/api/stats` (HQ's count on the Tickets tabs).
+- `GET /api/admin/backup?as=json`: the backup as base64 JSON for HQ (up to 20 MB).
+
 ## 2.3.0
 
 ### Added

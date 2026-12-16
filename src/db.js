@@ -77,6 +77,12 @@ CREATE TABLE IF NOT EXISTS snippets (
   updated_at  INTEGER NOT NULL
 );
 
+-- Labels staff put on tickets, in the order admins set (src/tags.js).
+CREATE TABLE IF NOT EXISTS tags (
+  name        TEXT PRIMARY KEY COLLATE NOCASE,
+  position    INTEGER NOT NULL DEFAULT 0
+);
+
 -- Users who may not open tickets.
 CREATE TABLE IF NOT EXISTS blacklist (
   user_id     TEXT PRIMARY KEY,
@@ -104,6 +110,7 @@ addColumns('tickets', {
   stale_warned_at: 'INTEGER',
   answers: 'TEXT', // JSON [{q, a}] from the opening form
   reminded_at: 'INTEGER', // when the team was reminded about this unanswered ticket
+  tags: 'TEXT',           // JSON [name…]: labels from the tag list (src/tags.js)
 });
 addColumns('messages', {
   is_note: 'INTEGER NOT NULL DEFAULT 0', // internal staff note: dashboard only, never sent to Discord
@@ -162,6 +169,12 @@ const q = {
   setReminded: db.prepare(`UPDATE tickets SET reminded_at = ? WHERE id = ?`),
   staleCandidates: db.prepare(`SELECT * FROM tickets WHERE guild_id = ? AND status = 'open' AND last_activity < ?`),
   rate: db.prepare(`UPDATE tickets SET rating = ?, rated_at = ? WHERE id = ? AND user_id = ? AND status = 'closed' AND rating IS NULL`),
+  // Back to open after a close: the close details and rating go (it can be closed and rated again).
+  reopen: db.prepare(`
+    UPDATE tickets SET status = 'open', closed_at = NULL, closed_by = NULL, closed_by_id = NULL, close_reason = NULL,
+      rating = NULL, rated_at = NULL, stale_warned_at = NULL, last_activity = @at
+    WHERE id = @id AND status = 'closed'`),
+  setTags: db.prepare(`UPDATE tickets SET tags = ? WHERE id = ?`),
   close: db.prepare(`
     UPDATE tickets SET status = 'closed', closed_at = @closed_at, closed_by = @closed_by, closed_by_id = @closed_by_id, close_reason = @close_reason
     WHERE id = @id AND status = 'open'`),

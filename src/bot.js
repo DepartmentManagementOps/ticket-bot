@@ -1,7 +1,7 @@
 const {
   Client, GatewayIntentBits, Partials, Events, ChannelType, PermissionFlagsBits, MessageFlags, ActivityType,
   ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, StringSelectMenuOptionBuilder, UserSelectMenuBuilder, ModalBuilder, TextInputBuilder, TextInputStyle,
-  EmbedBuilder, AttachmentBuilder, SlashCommandBuilder,
+  EmbedBuilder, AttachmentBuilder, SlashCommandBuilder, OverwriteType,
 } = require('discord.js');
 const cfg = require('./config');
 const bus = require('./bus');
@@ -542,6 +542,9 @@ async function transferTicket(ticketId, staff, typeId) {
   return true;
 }
 
+// Ticket channels waiting to be deleted after a close: ticket id -> timer.
+const pendingDelete = new Map();
+
 async function closeTicket(ticketId, closer, reason = null) {
   const t = q.getTicket.get(ticketId);
   if (!t || t.status !== 'open') return false;
@@ -575,7 +578,8 @@ async function closeTicket(ticketId, closer, reason = null) {
   const channel = await channelOf(t);
   if (channel) {
     if (delay) await channel.send(notice(`🔒 Closing this ticket in ${delay} second${delay === 1 ? '' : 's'}…`, RED)).catch(() => {});
-    setTimeout(() => channel.delete(`Ticket #${ticketId} closed`).catch(() => {}), delay * 1000);
+    // Remembered until it runs, so reopening within the delay keeps the channel (reopenTicket).
+    pendingDelete.set(ticketId, setTimeout(() => { pendingDelete.delete(ticketId); channel.delete(`Ticket #${ticketId} closed`).catch(() => {}); }, delay * 1000));
   }
   if (logChannelId) {
     const log = await client.channels.fetch(logChannelId).catch(() => null);
@@ -608,17 +612,21 @@ function markFirstResponse(ticketId, authorId, at) {
   if (t && !t.first_response_at && authorId !== t.user_id) q.setFirstResponse.run(at, ticketId);
 }
 
-async function sendFromWeb(ticketId, staff, content) {
+// files: [{ name, data: Buffer }] sent with the reply (HQ: up to 4, 8 MB together).
+async function sendFromWeb(ticketId, staff, content, files = []) {
   const t = q.getTicket.get(ticketId);
   if (!t || t.status !== 'open') throw new Error('Ticket is not open');
   const channel = await client.channels.fetch(t.channel_id);
+  const text = content || (files.length === 1 ? `Sent ${files[0].name}` : `Sent ${files.length} files`);
   const msg = await channel.send({
-    embeds: [new EmbedBuilder().setColor(COLOR_OF()).setAuthor({ name: staff.name, iconURL: staff.avatar }).setDescription(content.slice(0, 4096))],
+    embeds: [new EmbedBuilder().setColor(COLOR_OF()).setAuthor({ name: staff.name, iconURL: staff.avatar || undefined }).setDescription(text.slice(0, 4096))],
+    files: files.map((f) => new AttachmentBuilder(f.data, { name: f.name })),
     allowedMentions: { parse: [] },
   });
   const row = {
     id: msg.id, ticket_id: ticketId, author_id: staff.id, author_name: staff.name, author_avatar: staff.avatar,
-    content, attachments: '[]', is_staff: 1, via_web: 1, created_at: msg.createdTimestamp,
+    content: content || '', attachments: JSON.stringify([...msg.attachments.values()].map((a) => ({ url: a.url, name: a.name, type: a.contentType, size: a.size }))),
+    is_staff: 1, via_web: 1, created_at: msg.createdTimestamp,
   };
   addMessage(row);
   markFirstResponse(ticketId, staff.id, row.created_at);
@@ -635,6 +643,121 @@ function addNote(ticketId, staff, content) {
   addMessage(row);
   emit('message.created', ticketId, { message: row, staffOnly: true });
   return row;
+}
+
+// Reopen a closed ticket (staff, from HQ or the dashboard). Its channel comes back: the same one if the close delay
+// hasn't run out, else a new one with the same people, where the opener is pinged. The history stays on the desk.
+async function reopenTicket(ticketId, staff) {
+  const t = q.getTicket.get(ticketId);
+  if (!t || t.status !== 'closed') return false;
+  const g = guild();
+  if (!g) throw new Error('The bot isn’t connected to Discord');
+  const type = getType(t.type_id) || { name: t.type_name, role_ids: [], user_ids: [], roster_rule: null };
+  let channel = null;
+  if (pendingDelete.has(ticketId)) {
+    clearTimeout(pendingDelete.get(ticketId));
+    pendingDelete.delete(ticketId);
+    channel = await channelOf(t);
+  }
+  if (!channel) {
+    const allow = [P.ViewChannel, P.SendMessages, P.ReadMessageHistory, P.AttachFiles, P.EmbedLinks];
+    const parentId = categoryFor(type, g);
+    channel = await g.channels.create({
+      name: channelName(type, t.id, t.user_name),
+      type: ChannelType.GuildText,
+      parent: parentId || undefined,
+      topic: `${t.type_name || 'Ticket'} ticket #${t.id} · ${t.user_name} · ${t.subject}`.slice(0, 1024),
+      permissionOverwrites: [
+        { id: g.roles.everyone.id, deny: [P.ViewChannel] },
+        { id: t.user_id, allow },
+        ...rolesForType(type).map((r) => ({ id: r, allow })),
+        ...usersForType(type).filter((u) => u !== t.user_id).map((u) => ({ id: u, allow })),
+        { id: client.user.id, allow: [...allow, P.ManageChannels] },
+      ],
+    });
+    q.setChannel.run(channel.id, ticketId);
+  }
+  q.reopen.run({ id: ticketId, at: Date.now() });
+  openByChannel.set(channel.id, { id: ticketId, userId: t.user_id, typeId: t.type_id });
+  updatePresence();
+  logSystem(ticketId, `Reopened by ${staff.name}`);
+  emit('ticket.updated', ticketId);
+  channel.send({
+    content: `<@${t.user_id}>`,
+    embeds: [new EmbedBuilder().setColor(COLOR_OF())
+      .setAuthor({ name: `${type.emoji ? `${type.emoji} ` : ''}${t.type_name || 'Ticket'} · File № ${String(t.id).padStart(4, '0')}` })
+      .setTitle(String(t.subject || 'Ticket').slice(0, 256))
+      .setDescription(`🔓 **${staff.name}** reopened this ticket.${t.close_reason ? `\nIt was closed: ${t.close_reason}`.slice(0, 600) : ''}\n[Earlier messages](${transcriptUrl(ticketId)})`)],
+    components: ticketControls(ticketId),
+    allowedMentions: { users: [t.user_id] },
+  }).catch(() => {});
+  return true;
+}
+
+// People added to a ticket by hand (/add, or HQ): the channel's member overwrites, less the opener, the bot and the
+// people its type gives it to.
+async function ticketPeople(ticketId) {
+  const t = q.getTicket.get(ticketId);
+  const channel = t?.status === 'open' ? await channelOf(t) : null;
+  if (!channel) return [];
+  const skip = new Set([t.user_id, client.user?.id, ...usersForType(getType(t.type_id))]);
+  const ids = [...channel.permissionOverwrites.cache.values()].filter((o) => o.type === OverwriteType.Member && !skip.has(o.id)).map((o) => o.id).slice(0, 25);
+  return Promise.all(ids.map(async (id) => (await lookupUser(id)) || { id, name: null, avatar: null }));
+}
+
+// Add or remove one person (HQ). Returns true, or an error message.
+async function setPerson(ticketId, staff, userId, adding) {
+  const t = q.getTicket.get(ticketId);
+  if (!t || t.status !== 'open') return 'The ticket is closed';
+  if (!adding && userId === t.user_id) return 'The opener can’t be removed from their own ticket';
+  const channel = await channelOf(t);
+  if (!channel) return 'The ticket’s channel is missing';
+  const u = await client.users.fetch(userId).catch(() => null);
+  if (!u || u.bot) return 'That person isn’t on the server';
+  await changePeople(channel, { id: t.id, userId: t.user_id }, staff, [u], adding);
+  emit('ticket.updated', ticketId);
+  return true;
+}
+
+// Who a ticket can be assigned to: the people its type is given to (named, roster rule) and the cached members of
+// its roles. Roster names where the roster knows them.
+async function ticketHandlers(ticketId) {
+  const t = q.getTicket.get(ticketId);
+  const g = guild();
+  if (!t || !g) return [];
+  const type = getType(t.type_id);
+  const names = new Map(usersForType(type).map((id) => [id, g.members.cache.get(id)?.displayName || null]));
+  for (const r of rolesForType(type)) g.roles.cache.get(r)?.members.forEach((m) => { if (!m.user.bot) names.set(m.id, m.displayName); });
+  names.delete(t.user_id);
+  const list = [...names].slice(0, 80).map(([id, name]) => ({ id, name: roster.get(id)?.roblox || name }));
+  for (const x of list) if (!x.name) x.name = (await lookupUser(x.id))?.name || x.id;
+  return list.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+}
+
+// Give a ticket to someone on its team (a claim made for them). `to`: { id, name }.
+async function assignTicket(ticketId, staff, to) {
+  const t = q.getTicket.get(ticketId);
+  if (!t || t.status !== 'open') return false;
+  if (!q.claim.run({ id: ticketId, claimed_by: to.id, claimed_by_name: to.name, at: Date.now(), force: 1 }).changes) return false;
+  logSystem(ticketId, to.id === staff.id ? `Claimed by ${staff.name}` : `${staff.name} assigned the ticket to ${to.name}`);
+  emit('ticket.updated', ticketId);
+  if (to.id !== staff.id) {
+    (await channelOf(t))?.send({ content: `<@${to.id}>`, ...notice(`📌 **${staff.name}** assigned this ticket to <@${to.id}>.`), allowedMentions: { users: [to.id] } }).catch(() => {});
+  }
+  return true;
+}
+
+// Tags on a ticket (src/tags.js): stored and logged; nothing is posted in Discord.
+function tagTicket(ticketId, staff, list) {
+  const t = q.getTicket.get(ticketId);
+  if (!t) return false;
+  const before = require('./tags').parse(t.tags);
+  const added = list.filter((x) => !before.includes(x)), removed = before.filter((x) => !list.includes(x));
+  if (!added.length && !removed.length) return true;
+  q.setTags.run(JSON.stringify(list), ticketId);
+  logSystem(ticketId, [added.length ? `${staff.name} tagged it ${added.join(', ')}` : '', removed.length ? `${added.length ? 'and' : staff.name} removed ${removed.join(', ')}` : ''].filter(Boolean).join(' '));
+  emit('ticket.updated', ticketId);
+  return true;
 }
 
 // ---------- Inactivity ----------
@@ -1004,6 +1127,6 @@ module.exports = {
   start: () => client.login(cfg.token),
   isReady: () => client.isReady(),
   openByChannel, ticketControls, brandName, getAccess, claimTicket, unclaimTicket, closeTicket, sendFromWeb, addNote,
-  setPriority, renameTicket, transferTicket, lookupUser,
+  setPriority, renameTicket, transferTicket, lookupUser, reopenTicket, ticketPeople, setPerson, ticketHandlers, assignTicket, tagTicket,
   searchMembers, guildMeta, postPanel, updatePanel, deletePanel, refreshPanels, listPanels, buildPanel,
 };
