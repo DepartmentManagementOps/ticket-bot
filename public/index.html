@@ -3,116 +3,257 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#85a16b">
   <title>Tickets</title>
+  <script src="/theme.js"></script>
+  <link rel="icon" type="image/png" href="/assets/img/seal.png">
+  <link rel="apple-touch-icon" href="/assets/img/touch-icon.png">
+  <link rel="preload" href="/assets/fonts/instrument-sans-regular.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/assets/fonts/schola-bold.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/style.css">
   <script src="/app.js" defer></script>
 </head>
 <body>
+  <a class="skip" href="#main">Skip to content</a>
+
   <!-- Login -->
   <section id="login" class="login" hidden>
     <div class="login-card">
-      <div class="logo">🎫</div>
-      <h1>Ticket Dashboard</h1>
-      <p>Sign in with Discord to view tickets.</p>
-      <a class="btn btn-primary btn-lg" href="/auth/login">Sign in with Discord</a>
+      <img class="seal" src="/assets/img/seal.png" alt="" width="96" height="96">
+      <p class="dateline" data-brand>Repairs &amp; Advancement</p>
+      <h1 class="display">Ticket desk</h1>
+      <p class="lead-note">Every request is a file: opened, answered, closed and kept on record. Sign in with Discord to see yours, or to work the queue if you're on staff.</p>
+      <a class="btn solid btn-lg" href="/auth/login">Sign in with Discord</a>
     </div>
   </section>
 
   <!-- App -->
   <div id="app" class="app" hidden>
-    <aside class="sidebar">
-      <header class="side-head">
-        <div class="brand">🎫 Tickets <span id="live" class="live" title="Live updates"></span></div>
-        <div class="me">
-          <a id="settings-link" class="icon-btn" href="#/settings" title="Ticket types &amp; panels" hidden>⚙️</a>
-          <img id="me-avatar" alt="">
-          <button id="logout" class="link" title="Sign out">Sign out</button>
-        </div>
-      </header>
-
-      <div id="stats" class="stats" hidden>
-        <div><b id="s-open">–</b><span>Open</span></div>
-        <div><b id="s-unclaimed">–</b><span>Unclaimed</span></div>
-        <div><b id="s-closed">–</b><span>Closed 24h</span></div>
-        <div><b id="s-total">–</b><span>Total</span></div>
-      </div>
-
-      <div class="filters">
-        <div class="search-row">
-          <input id="search" type="search" placeholder="Search subject, user or #id" autocomplete="off">
-          <select id="type-filter" title="Ticket type"><option value="">All types</option></select>
-        </div>
-        <div id="tabs" class="tabs">
-          <button data-status="open" class="active">Open</button>
-          <button data-status="unclaimed" data-staff>Unclaimed</button>
-          <button data-status="mine" data-staff>Mine</button>
-          <button data-status="closed">Closed</button>
-          <button data-status="all">All</button>
+    <header class="bar">
+      <div class="bar-in">
+        <a class="brand" href="#/"><span data-brand>Repairs &amp; Advancement</span><span class="brand-tag">Tickets</span></a>
+        <nav id="nav" aria-label="Main">
+          <a href="#/" data-nav="tickets">Tickets</a>
+          <a href="#/analytics" data-nav="analytics" data-staff hidden>Analytics</a>
+          <a href="#/settings" data-nav="settings" id="settings-link" hidden>Settings</a>
+        </nav>
+        <div class="bar-right">
+          <span id="live" class="live" title="Live updates">Offline</span>
+          <button id="notify" class="icon-btn" type="button" title="Desktop notifications for new tickets" data-staff hidden aria-pressed="false">
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5a4 4 0 0 0-4 4V9l-1.5 2.5h11L12 9V5.5a4 4 0 0 0-4-4ZM6.5 13a1.5 1.5 0 0 0 3 0" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>
+          </button>
+          <div class="theme-sw" role="group" aria-label="Theme">
+            <button type="button" data-theme-set="auto">Auto</button><button type="button" data-theme-set="light">Light</button><button type="button" data-theme-set="dark">Dark</button>
+          </div>
+          <span class="me"><img id="me-avatar" class="av-img" alt="" width="28" height="28"><span id="me-name"></span></span>
+          <button id="logout" class="linkish" type="button">Sign out</button>
         </div>
       </div>
+    </header>
 
-      <ul id="list" class="list"></ul>
-      <button id="more" class="btn more" hidden>Load more</button>
-    </aside>
+    <div class="desk">
+      <aside class="sidebar" aria-label="Tickets">
+        <dl id="stats" class="record" hidden>
+          <div><dt>Open</dt><dd id="s-open">–</dd></div>
+          <div><dt>Unclaimed</dt><dd id="s-unclaimed">–</dd></div>
+          <div><dt>High+</dt><dd id="s-urgent">–</dd></div>
+          <div><dt>Closed 24h</dt><dd id="s-closed">–</dd></div>
+        </dl>
 
-    <main class="main">
-      <div id="empty" class="empty">Select a ticket</div>
-
-      <section id="ticket" class="ticket" hidden>
-        <header class="t-head">
-          <button id="back" class="icon-btn back" aria-label="Back">←</button>
-          <div class="t-title">
-            <h2 id="t-subject"></h2>
-            <div id="t-meta" class="t-meta"></div>
+        <div class="filters">
+          <div class="search">
+            <input id="search" type="search" placeholder="Search subject, user, #id or text" autocomplete="off" aria-label="Search tickets">
           </div>
-          <div class="t-actions">
-            <button id="claim" class="btn">Claim</button>
-            <button id="close" class="btn btn-danger">Close</button>
+          <div class="filter-row">
+            <select id="type-filter" class="field sm" aria-label="Ticket type"><option value="">All types</option></select>
+            <select id="prio-filter" class="field sm" aria-label="Priority" data-staff hidden>
+              <option value="">Any priority</option><option value="urgent">Urgent</option><option value="high">High</option><option value="normal">Normal</option><option value="low">Low</option>
+            </select>
+            <select id="sort" class="field sm" aria-label="Sort">
+              <option value="newest">Newest</option><option value="activity">Recent activity</option><option value="priority" data-staff>Priority</option><option value="oldest">Oldest</option>
+            </select>
           </div>
-        </header>
-        <div id="messages" class="messages"></div>
-        <form id="composer" class="composer">
-          <textarea id="input" rows="1" maxlength="2000" placeholder="Reply as staff… (Enter to send, Shift+Enter for new line)"></textarea>
-          <button class="btn btn-primary" type="submit">Send</button>
-        </form>
-        <div id="closed-note" class="closed-note" hidden></div>
-      </section>
+          <div id="tabs" class="seg" role="tablist">
+            <button data-status="open" class="on" type="button">Open</button>
+            <button data-status="unclaimed" data-staff type="button">Unclaimed</button>
+            <button data-status="mine" data-staff type="button">Mine</button>
+            <button data-status="closed" type="button">Closed</button>
+            <button data-status="all" type="button">All</button>
+          </div>
+        </div>
 
-      <!-- Settings (Manage Server only) -->
-      <section id="settings" class="settings" hidden>
-        <header class="t-head">
-          <button id="settings-back" class="icon-btn back" aria-label="Back">←</button>
-          <div class="t-title"><h2>Settings</h2><div class="t-meta">Changes update every posted panel automatically.</div></div>
-        </header>
-        <div class="settings-body">
-          <div class="card">
-            <div class="card-head">
-              <div>
-                <h3>Ticket types</h3>
-                <p class="muted">Each type is a button on the panel. Only its roles (plus your head staff role) can see and handle its tickets.</p>
-              </div>
-              <button id="new-type" class="btn btn-primary">+ New type</button>
+        <ul id="list" class="tlist" aria-live="polite"></ul>
+        <button id="more" class="btn more" type="button" hidden>Load more</button>
+      </aside>
+
+      <main id="main" class="main" tabindex="-1">
+        <div id="empty" class="empty-state">
+          <img class="seal-mark" src="/assets/img/seal.png" alt="" width="120" height="120">
+          <p class="display sm">Pick a file from the list</p>
+          <dl class="keys">
+            <div><dt><kbd>/</kbd></dt><dd>Search</dd></div>
+            <div><dt><kbd>J</kbd> <kbd>K</kbd></dt><dd>Next / previous ticket</dd></div>
+            <div><dt><kbd>R</kbd></dt><dd>Reply</dd></div>
+            <div><dt><kbd>N</kbd></dt><dd>Internal note</dd></div>
+            <div><dt><kbd>Esc</kbd></dt><dd>Back to the list</dd></div>
+          </dl>
+        </div>
+
+        <!-- Ticket -->
+        <section id="ticket" class="ticket" hidden>
+          <header class="t-head">
+            <button id="back" class="icon-btn back" type="button" aria-label="Back">←</button>
+            <div class="t-title">
+              <div id="t-no" class="file-no"></div>
+              <h2 id="t-subject" class="t-subject"></h2>
+              <div id="t-meta" class="chips"></div>
             </div>
-            <div id="type-editor-slot"></div>
-            <ul id="types" class="types"></ul>
+            <div class="t-actions">
+              <select id="t-priority" class="field sm" aria-label="Priority" title="Priority">
+                <option value="urgent">Urgent</option><option value="high">High</option><option value="normal">Normal</option><option value="low">Low</option>
+              </select>
+              <select id="t-transfer" class="field sm" aria-label="Move to type" title="Move to another ticket type"></select>
+              <button id="claim" class="btn" type="button">Claim</button>
+              <button id="unclaim" class="btn" type="button">Release</button>
+              <button id="more-menu" class="btn" type="button" aria-haspopup="true" aria-expanded="false" title="More">⋯</button>
+              <div id="more-pop" class="pop" hidden>
+                <button type="button" data-act="rename">Rename</button>
+                <a id="t-download" href="#" download>Download transcript</a>
+                <button type="button" data-act="info">Toggle details</button>
+                <button type="button" data-act="copy">Copy link</button>
+              </div>
+              <button id="close" class="btn danger" type="button">Close</button>
+            </div>
+          </header>
+          <div class="t-body">
+            <div class="t-thread">
+              <div id="messages" class="messages" aria-live="polite"></div>
+              <form id="composer" class="composer">
+                <div class="composer-top">
+                  <div class="seg sm" role="tablist" id="mode">
+                    <button type="button" data-mode="reply" class="on">Reply</button>
+                    <button type="button" data-mode="note">Internal note</button>
+                  </div>
+                  <div class="snip">
+                    <button id="snip-btn" class="linkish" type="button" aria-haspopup="true">Saved replies</button>
+                    <div id="snip-pop" class="pop up" hidden>
+                      <input type="search" class="field sm" placeholder="Find a saved reply…" data-snip-filter>
+                      <div data-snip-list></div>
+                    </div>
+                  </div>
+                </div>
+                <div class="composer-row">
+                  <textarea id="input" rows="1" maxlength="2000" placeholder="Reply in the ticket… (Enter to send, Shift+Enter for a new line)"></textarea>
+                  <button class="btn solid" type="submit">Send</button>
+                </div>
+                <div class="composer-foot"><span id="mode-hint">Posted in the Discord channel under your name.</span><span id="count" class="tnum"></span></div>
+              </form>
+              <div id="closed-note" class="closed-note" hidden></div>
+            </div>
+            <aside id="t-info" class="t-info" aria-label="Ticket details"></aside>
           </div>
+        </section>
 
-          <div class="card">
-            <h3>Panels</h3>
-            <p class="muted">The message users click to open a ticket. You can also post one with <code>/panel</code>.</p>
-            <ul id="panels" class="panels"></ul>
-            <form id="panel-form" class="form">
-              <label>Channel<select name="channel_id" required></select></label>
-              <label>Title <input name="title" maxlength="256" placeholder="Need help?"></label>
-              <label>Description <textarea name="description" rows="2" maxlength="1000" placeholder="Pick the option that fits best…"></textarea></label>
-              <div><button class="btn btn-primary" type="submit">Post panel</button></div>
-            </form>
+        <!-- Analytics (staff) -->
+        <section id="analytics" class="page" hidden>
+          <header class="page-head">
+            <div>
+              <p class="dateline">Ticket desk</p>
+              <h1 class="page-title">Analytics</h1>
+            </div>
+            <div class="page-tools">
+              <select id="a-type" class="field sm" aria-label="Ticket type"><option value="">All types</option></select>
+              <div id="a-range" class="seg">
+                <button type="button" data-days="7">7 days</button>
+                <button type="button" data-days="14" class="on">14 days</button>
+                <button type="button" data-days="30">30 days</button>
+                <button type="button" data-days="90">90 days</button>
+              </div>
+            </div>
+          </header>
+          <div id="a-body" class="a-body"></div>
+        </section>
+
+        <!-- Settings (Manage Server only) -->
+        <section id="settings" class="page" hidden>
+          <header class="page-head">
+            <div>
+              <p class="dateline">Ticket desk · Manage Server</p>
+              <h1 class="page-title">Settings</h1>
+            </div>
+            <div id="s-tabs" class="seg">
+              <button type="button" data-tab="types" class="on">Ticket types</button>
+              <button type="button" data-tab="panels">Panels</button>
+              <button type="button" data-tab="snippets">Saved replies</button>
+              <button type="button" data-tab="blacklist">Blacklist</button>
+            </div>
+          </header>
+
+          <div class="s-body">
+            <section class="block" data-pane="types">
+              <div class="block-h"><h2>Ticket types <span class="count" id="types-count"></span></h2><button id="new-type" class="btn solid" type="button">New type</button></div>
+              <p class="hint">Each type is a button on the panel with its own form. Only its roles (plus your head staff role) can see and handle its tickets. Changes update every posted panel.</p>
+              <div id="type-editor-slot"></div>
+              <ul id="types" class="ledger"></ul>
+            </section>
+
+            <section class="block" data-pane="panels" hidden>
+              <div class="block-h"><h2>Panels</h2></div>
+              <p class="hint">The message people click to open a ticket. You can also post one with <code>/panel</code>.</p>
+              <ul id="panels" class="ledger"></ul>
+              <form id="panel-form" class="form sheet">
+                <h3>Post a new panel</h3>
+                <label>Channel<select name="channel_id" class="field" required></select></label>
+                <label>Title <input name="title" class="field" maxlength="256" placeholder="Need help?"></label>
+                <label>Description <textarea name="description" class="field" rows="2" maxlength="1000" placeholder="Pick the option that fits best…"></textarea></label>
+                <div><button class="btn solid" type="submit">Post panel</button></div>
+              </form>
+            </section>
+
+            <section class="block" data-pane="snippets" hidden>
+              <div class="block-h"><h2>Saved replies <span class="count" id="snip-count"></span></h2><button id="new-snippet" class="btn solid" type="button">New reply</button></div>
+              <p class="hint">Staff insert these from the composer, or send one with <code>/snippet</code> in a ticket.</p>
+              <div id="snippet-editor-slot"></div>
+              <ul id="snippets" class="ledger"></ul>
+            </section>
+
+            <section class="block" data-pane="blacklist" hidden>
+              <div class="block-h"><h2>Blacklist <span class="count" id="bl-count"></span></h2></div>
+              <p class="hint">Blocked users can't open tickets. Also available in Discord with <code>/blacklist</code>.</p>
+              <form id="bl-form" class="form sheet inline">
+                <label>Discord user ID <input name="user_id" class="field" inputmode="numeric" pattern="\d{17,20}" required placeholder="123456789012345678"></label>
+                <label>Reason <input name="reason" class="field" maxlength="200" placeholder="Optional"></label>
+                <div><button class="btn solid" type="submit">Block</button></div>
+              </form>
+              <ul id="blacklist" class="ledger"></ul>
+            </section>
           </div>
-        </div>
-      </section>
-    </main>
+        </section>
+      </main>
+    </div>
   </div>
 
-  <div id="toast" class="toast" hidden></div>
+  <!-- Close dialog -->
+  <dialog id="close-dlg" class="dlg">
+    <form method="dialog" class="form">
+      <h3 class="dlg-title">Close ticket <span id="close-no" class="file-no"></span></h3>
+      <p class="hint">The channel is deleted, the opener gets a summary in their DMs and the transcript goes to the log channel.</p>
+      <label>Reason (optional)<textarea name="reason" class="field" rows="3" maxlength="500" placeholder="Resolved, duplicate, no response…"></textarea></label>
+      <div class="dlg-actions"><button class="btn" value="cancel" type="submit">Cancel</button><button class="btn danger-solid" value="ok" type="submit">Close ticket</button></div>
+    </form>
+  </dialog>
+
+  <!-- Prompt dialog (rename) -->
+  <dialog id="prompt-dlg" class="dlg">
+    <form method="dialog" class="form">
+      <h3 class="dlg-title" data-title></h3>
+      <label><span data-label></span><input name="value" class="field" maxlength="100" required></label>
+      <div class="dlg-actions"><button class="btn" value="cancel" type="submit" formnovalidate>Cancel</button><button class="btn solid" value="ok" type="submit">Save</button></div>
+    </form>
+  </dialog>
+
+  <div id="tip" class="tip" role="tooltip" hidden></div>
+  <div id="toast" class="toast" role="status" hidden></div>
 </body>
 </html>

@@ -1,18 +1,28 @@
 'use strict';
 
-const $ = (s) => document.querySelector(s);
+const $ = (s, root = document) => root.querySelector(s);
+const $$ = (s, root = document) => [...root.querySelectorAll(s)];
+
 const state = {
   me: null,
+  brand: 'Tickets',
   status: 'open',
   search: '',
   typeFilter: '',
+  prioFilter: '',
+  sort: 'newest',
   types: new Map(),     // id -> { id, name, emoji, enabled }
-  canHandle: false,     // may the user act on the open ticket?
-  tickets: [],          // current list, newest first
+  tickets: [],          // current list
   hasMore: false,
   current: null,        // open ticket object
-  messageIds: new Set(),
-  lastMsg: null,        // for grouping consecutive messages
+  canHandle: false,     // may the user act on the open ticket?
+  detail: null,         // { history, recent, blacklisted }
+  messages: [],         // messages of the open ticket
+  mode: 'reply',        // composer: reply | note
+  snippets: [],
+  unread: new Set(JSON.parse(localStorage.getItem('tk.unread') || '[]')),
+  notify: localStorage.getItem('tk.notify') === '1',
+  view: 'tickets',
 };
 
 // ---------- Helpers ----------
@@ -26,11 +36,13 @@ async function api(url, opts = {}) {
   if (!res.ok) throw new Error(data.error || res.statusText);
   return data;
 }
+const post = (url, body = {}) => api(url, { method: 'POST', body: JSON.stringify(body) });
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 // Minimal, safe Discord-style markdown (input is escaped first).
 function md(s) {
+  const owner = state.current;
   return esc(s)
     .replace(/```(?:\w+\n)?([\s\S]*?)```/g, '<pre>$1</pre>')
     .replace(/`([^`\n]+)`/g, '<code>$1</code>')
@@ -38,20 +50,36 @@ function md(s) {
     .replace(/__([^_]+)__/g, '<u>$1</u>')
     .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<i>$2</i>')
     .replace(/~~([^~]+)~~/g, '<s>$1</s>')
+    .replace(/&lt;@!?(\d{17,20})&gt;/g, (_, id) => `<span class="mention">@${id === owner?.user_id ? esc(owner.user_name) : 'user'}</span>`)
+    .replace(/&lt;@&amp;(\d{17,20})&gt;/g, '<span class="mention">@role</span>')
+    .replace(/&lt;#(\d{17,20})&gt;/g, '<span class="mention">#channel</span>')
     .replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener noreferrer">$1</a>');
 }
 
 const defaultAvatar = 'https://cdn.discordapp.com/embed/avatars/0.png';
+const fileNo = (id) => String(id).padStart(4, '0');
 const fmtTime = (ts) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 const fmtDay = (ts) => new Date(ts).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+const fmtDate = (ts) => new Date(ts).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 function ago(ts) {
   const s = (Date.now() - ts) / 1000;
   if (s < 60) return 'now';
   if (s < 3600) return `${Math.floor(s / 60)}m`;
   if (s < 86400) return `${Math.floor(s / 3600)}h`;
   if (s < 604800) return `${Math.floor(s / 86400)}d`;
-  return new Date(ts).toLocaleDateString();
+  return new Date(ts).toLocaleDateString([], { day: 'numeric', month: 'short' });
 }
+function dur(ms) {
+  if (ms == null || Number.isNaN(ms)) return '—';
+  const m = ms / 60000;
+  if (m < 1) return '<1 min';
+  if (m < 60) return `${Math.round(m)} min`;
+  const h = m / 60;
+  if (h < 48) return `${h.toFixed(h < 10 ? 1 : 0)} h`;
+  return `${(h / 24).toFixed(1)} days`;
+}
+const stars = (n) => (n ? `<span class="stars" title="${n} of 5">${'★'.repeat(n)}${'☆'.repeat(5 - n)}</span>` : '');
+const prioChip = (p) => (p && p !== 'normal' ? `<span class="prio ${esc(p)}">${esc(p)}</span>` : '');
 
 let toastTimer;
 function toast(text, ok = false) {
@@ -60,7 +88,7 @@ function toast(text, ok = false) {
   t.className = `toast${ok ? ' ok' : ''}`;
   t.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (t.hidden = true), 3000);
+  toastTimer = setTimeout(() => (t.hidden = true), 3200);
 }
 
 function debounce(fn, ms) {
@@ -68,27 +96,58 @@ function debounce(fn, ms) {
   return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
 }
 
+function emojiHtml(e) {
+  const m = /^<(a?):\w+:(\d+)>$/.exec(e || '');
+  if (m) return `<img src="https://cdn.discordapp.com/emojis/${m[2]}.${m[1] ? 'gif' : 'png'}?size=32" alt="" style="width:1.2em;height:1.2em;vertical-align:-0.2em">`;
+  return esc(e || '');
+}
+
+// ---------- Theme: Auto / Light / Dark ----------
+function applyTheme(choice) {
+  try { if (choice === 'auto') localStorage.removeItem('tk.theme'); else localStorage.setItem('tk.theme', choice); } catch { /* ignore */ }
+  const t = choice === 'auto' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : choice;
+  document.documentElement.setAttribute('data-theme', t);
+  $('meta[name="theme-color"]')?.setAttribute('content', t === 'dark' ? '#0d0d0c' : '#f3f1ea');
+  $$('[data-theme-set]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.themeSet === choice)));
+}
+$$('[data-theme-set]').forEach((b) => (b.onclick = () => applyTheme(b.dataset.themeSet)));
+applyTheme(localStorage.getItem('tk.theme') || 'auto');
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (!localStorage.getItem('tk.theme')) applyTheme('auto'); });
+
 // ---------- Auth ----------
 function showLogin() {
   $('#app').hidden = true;
   $('#login').hidden = false;
 }
 
+function setBrand(name) {
+  state.brand = name;
+  $$('[data-brand]').forEach((el) => (el.textContent = name));
+  document.title = `Tickets · ${name}`;
+}
+
 async function boot() {
+  api('/api/config').then((c) => setBrand(c.brandName)).catch(() => {});
   try {
     state.me = await api('/api/me');
   } catch { return; }
+  setBrand(state.me.brandName || state.brand);
   $('#login').hidden = true;
   $('#app').hidden = false;
   $('#me-avatar').src = state.me.avatar;
-  $('#me-avatar').title = state.me.name;
-  document.querySelectorAll('[data-staff]').forEach((el) => (el.hidden = !state.me.isStaff));
+  $('#me-name').textContent = state.me.name;
+  document.body.classList.toggle('staff', state.me.isStaff);
+  $$('[data-staff]').forEach((el) => (el.hidden = !state.me.isStaff));
   $('#stats').hidden = !state.me.isStaff;
   $('#settings-link').hidden = !state.me.isAdmin;
+  updateNotifyButton();
 
   await loadTypes();
   await loadList();
-  if (state.me.isStaff) loadStats();
+  if (state.me.isStaff) {
+    loadStats();
+    api('/api/snippets').then((d) => (state.snippets = d.snippets)).catch(() => {});
+  }
   connectEvents();
   route();
 }
@@ -102,34 +161,48 @@ $('#logout').onclick = async () => {
 async function loadTypes() {
   const { types } = await api('/api/types');
   state.types = new Map(types.map((t) => [t.id, t]));
-  // Filter shows the types this user handles (all of them for head staff/admins).
+  // Filters show the types this user handles (all of them for head staff/admins).
   const mine = state.me.allTypes ? types : types.filter((t) => (state.me.typeIds || []).includes(t.id));
+  const opts = '<option value="">All types</option>' + mine.map((t) => `<option value="${t.id}">${t.emoji && !t.emoji.startsWith('<') ? `${esc(t.emoji)} ` : ''}${esc(t.name)}</option>`).join('');
   const sel = $('#type-filter');
   sel.hidden = !state.me.isStaff || mine.length < 2;
-  sel.innerHTML = '<option value="">All types</option>' + mine.map((t) => `<option value="${t.id}">${esc(t.emoji || '')} ${esc(t.name)}</option>`).join('');
+  sel.innerHTML = opts;
+  $('#a-type').innerHTML = opts;
   if (state.typeFilter && !mine.some((t) => String(t.id) === state.typeFilter)) state.typeFilter = '';
   sel.value = state.typeFilter;
+  // Transfer menu lists every type (moving a ticket to a team you're not on is allowed).
+  $('#t-transfer').innerHTML = types.map((t) => `<option value="${t.id}">${t.emoji && !t.emoji.startsWith('<') ? `${esc(t.emoji)} ` : ''}${esc(t.name)}</option>`).join('');
 }
 
 const typeLabel = (t) => {
   const type = state.types.get(t.type_id);
   const name = type?.name || t.type_name;
-  return name ? `${type?.emoji ? `${type.emoji} ` : ''}${name}` : '';
+  return name ? `${type?.emoji && !type.emoji.startsWith('<') ? `${type.emoji} ` : ''}${name}` : '';
 };
 
+// Can this user see the ticket at all (after a transfer it may leave their scope)?
+const canSee = (t) => state.me.allTypes || t.user_id === state.me.id || (state.me.typeIds || []).includes(t.type_id);
+
 // ---------- Ticket list ----------
+let listSeq = 0;
 async function loadList(append = false) {
-  const p = new URLSearchParams({ status: state.status, q: state.search, limit: 50 });
+  const seq = ++listSeq;
+  const p = new URLSearchParams({ status: state.status, q: state.search, sort: state.sort, limit: 50 });
   if (state.typeFilter) p.set('type', state.typeFilter);
-  if (append && state.tickets.length) p.set('before', state.tickets[state.tickets.length - 1].id);
+  if (state.prioFilter) p.set('priority', state.prioFilter);
+  if (append) p.set('offset', state.tickets.length);
+  if (!append && !state.tickets.length) $('#list').innerHTML = '<li class="skeleton"></li>'.repeat(6);
   const { tickets, hasMore } = await api(`/api/tickets?${p}`);
+  if (seq !== listSeq) return; // a newer filter won
   state.tickets = append ? state.tickets.concat(tickets) : tickets;
   state.hasMore = hasMore;
   renderList();
 }
 
 function matchesFilter(t) {
+  if (!canSee(t)) return false;
   if (state.typeFilter && String(t.type_id) !== state.typeFilter) return false;
+  if (state.prioFilter && t.priority !== state.prioFilter) return false;
   switch (state.status) {
     case 'open': return t.status === 'open';
     case 'closed': return t.status === 'closed';
@@ -139,18 +212,30 @@ function matchesFilter(t) {
   }
 }
 
+const RANK = { urgent: 0, high: 1, normal: 2, low: 3 };
+function compare(a, b) {
+  switch (state.sort) {
+    case 'oldest': return a.id - b.id;
+    case 'activity': return (b.last_activity || 0) - (a.last_activity || 0) || b.id - a.id;
+    case 'priority': return (RANK[a.priority] ?? 2) - (RANK[b.priority] ?? 2) || b.id - a.id;
+    default: return b.id - a.id;
+  }
+}
+
 function ticketItem(t) {
-  const badges = [`<span class="badge ${t.status}">${t.status}</span>`];
+  const badges = [];
+  if (state.status === 'all' || t.status === 'closed') badges.push(`<span class="chip mono ${t.status}">${t.status}</span>`);
+  badges.push(prioChip(t.priority));
   const tl = typeLabel(t);
-  if (tl) badges.push(`<span class="badge type">${esc(tl)}</span>`);
-  if (t.status === 'open' && t.claimed_by_name) badges.push(`<span class="badge claimed">${esc(t.claimed_by_name)}</span>`);
-  return `<li data-id="${t.id}" class="${state.current?.id === t.id ? 'active' : ''}">
-    <img src="${esc(t.user_avatar || defaultAvatar)}" alt="" loading="lazy">
-    <div class="li-body">
-      <div class="li-top"><span>#${t.id} · ${esc(t.user_name)}</span><span>${ago(t.last_activity || t.created_at)}</span></div>
-      <div class="li-subject">${esc(t.subject)}</div>
-      <div class="li-bottom">${badges.join('')}<span>💬 ${t.message_count}</span></div>
-    </div>
+  if (tl) badges.push(`<span class="chip">${esc(tl)}</span>`);
+  if (t.status === 'open' && t.claimed_by_name) badges.push(`<span class="chip claimed">${t.claimed_by === state.me.id ? 'You' : esc(t.claimed_by_name)}</span>`);
+  if (t.rating) badges.push(stars(t.rating));
+  const cls = [state.current?.id === t.id ? 'active' : '', state.unread.has(t.id) ? 'unread' : '', t.status === 'open' ? `p-${t.priority || 'normal'}` : ''].join(' ');
+  return `<li data-id="${t.id}" class="${cls}">
+    <img class="av-img" src="${esc(t.user_avatar || defaultAvatar)}" alt="" loading="lazy">
+    <div class="li-top"><span>${esc(t.user_name)}</span><span class="file-no">#${fileNo(t.id)} · ${ago(t.last_activity || t.created_at)}</span></div>
+    <div class="li-subject">${esc(t.subject)}</div>
+    <div class="li-bottom">${badges.join('')}<span class="count" title="Messages">${t.message_count} msg</span></div>
   </li>`;
 }
 
@@ -158,8 +243,9 @@ function renderList() {
   const list = $('#list');
   list.innerHTML = state.tickets.length
     ? state.tickets.map(ticketItem).join('')
-    : '<li class="list-empty">No tickets here 🎉</li>';
+    : `<li class="list-empty">${state.search ? 'Nothing matches that search.' : state.status === 'open' ? 'No open tickets. A quiet desk.' : 'Nothing here.'}</li>`;
   $('#more').hidden = !state.hasMore;
+  updateTitle();
 }
 
 function upsertTicket(t, { flash = false } = {}) {
@@ -169,12 +255,35 @@ function upsertTicket(t, { flash = false } = {}) {
     if (matchesFilter(t)) state.tickets[idx] = t;
     else state.tickets.splice(idx, 1);
   } else if (fits) {
-    state.tickets.unshift(t);
-    state.tickets.sort((a, b) => b.id - a.id);
+    state.tickets.push(t);
   }
+  state.tickets.sort(compare);
   renderList();
   if (flash) $(`#list li[data-id="${t.id}"]`)?.classList.add('flash');
-  if (state.current?.id === t.id) { state.current = t; renderHeader(); }
+  if (state.current?.id === t.id) {
+    if (!canSee(t)) { toast('That ticket moved to a team you are not on'); location.hash = '#/'; return; }
+    state.current = t;
+    renderHeader();
+    renderInfo();
+  }
+}
+
+function markRead(id) {
+  if (state.unread.delete(id)) {
+    localStorage.setItem('tk.unread', JSON.stringify([...state.unread]));
+    $(`#list li[data-id="${id}"]`)?.classList.remove('unread');
+    updateTitle();
+  }
+}
+function markUnread(id) {
+  state.unread.add(id);
+  localStorage.setItem('tk.unread', JSON.stringify([...state.unread].slice(-500)));
+  $(`#list li[data-id="${id}"]`)?.classList.add('unread');
+  updateTitle();
+}
+function updateTitle() {
+  const n = state.tickets.filter((t) => state.unread.has(t.id)).length;
+  document.title = `${n ? `(${n}) ` : ''}Tickets · ${state.brand}`;
 }
 
 $('#list').onclick = (e) => {
@@ -186,16 +295,13 @@ $('#more').onclick = () => loadList(true).catch((e) => toast(e.message));
 $('#tabs').onclick = (e) => {
   const b = e.target.closest('button[data-status]');
   if (!b) return;
-  document.querySelectorAll('#tabs button').forEach((x) => x.classList.toggle('active', x === b));
+  $$('#tabs button').forEach((x) => x.classList.toggle('on', x === b));
   state.status = b.dataset.status;
-  loadList().catch((e) => toast(e.message));
-};
-
-$('#type-filter').onchange = (e) => {
-  state.typeFilter = e.target.value;
   loadList().catch((err) => toast(err.message));
 };
-
+$('#type-filter').onchange = (e) => { state.typeFilter = e.target.value; loadList().catch((err) => toast(err.message)); };
+$('#prio-filter').onchange = (e) => { state.prioFilter = e.target.value; loadList().catch((err) => toast(err.message)); };
+$('#sort').onchange = (e) => { state.sort = e.target.value; loadList().catch((err) => toast(err.message)); };
 $('#search').oninput = debounce((e) => {
   state.search = e.target.value.trim();
   loadList().catch((err) => toast(err.message));
@@ -206,94 +312,148 @@ const loadStats = debounce(async () => {
     const s = await api('/api/stats');
     $('#s-open').textContent = s.open;
     $('#s-unclaimed').textContent = s.unclaimed;
+    $('#s-urgent').textContent = s.urgent;
+    $('#s-urgent').classList.toggle('hot', s.urgent > 0);
     $('#s-closed').textContent = s.closed24h;
-    $('#s-total').textContent = s.total;
   } catch { /* ignore */ }
 }, 300);
 
-// ---------- Ticket view ----------
+// ---------- Routing ----------
+function setView(view) {
+  state.view = view;
+  $('#empty').hidden = view !== 'empty';
+  $('#ticket').hidden = view !== 'ticket';
+  $('#analytics').hidden = view !== 'analytics';
+  $('#settings').hidden = view !== 'settings';
+  $('#app').classList.toggle('viewing', view !== 'empty');
+  const nav = view === 'analytics' ? 'analytics' : view === 'settings' ? 'settings' : 'tickets';
+  $$('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.nav === nav));
+  if (view !== 'ticket') {
+    state.current = null;
+    $$('#list li.active').forEach((li) => li.classList.remove('active'));
+  }
+}
+
 function route() {
   const m = location.hash.match(/^#\/t\/(\d+)/);
-  $('#settings').hidden = true;
   if (m) openTicket(Number(m[1]));
   else if (location.hash === '#/settings' && state.me?.isAdmin) openSettings();
-  else closeView();
+  else if (location.hash === '#/analytics' && state.me?.isStaff) openAnalytics();
+  else setView('empty');
 }
 window.addEventListener('hashchange', route);
 
-function closeView() {
-  state.current = null;
-  $('#ticket').hidden = true;
-  $('#settings').hidden = true;
-  $('#empty').hidden = false;
-  $('#app').classList.remove('viewing');
-  document.querySelectorAll('#list li.active').forEach((li) => li.classList.remove('active'));
-}
-
+// ---------- Ticket view ----------
 async function openTicket(id) {
   let data;
   try {
     data = await api(`/api/tickets/${id}`);
   } catch (e) {
     toast(e.message);
+    if (!state.current) location.hash = '#/';
     return;
   }
+  const switching = state.current?.id !== id;
+  if (switching && state.current) saveDraft();
   state.current = data.ticket;
   state.canHandle = data.canHandle;
-  state.messageIds = new Set();
-  state.lastMsg = null;
-
-  $('#empty').hidden = true;
-  $('#settings').hidden = true;
-  $('#ticket').hidden = false;
-  $('#app').classList.add('viewing');
-  document.querySelectorAll('#list li').forEach((li) => li.classList.toggle('active', Number(li.dataset.id) === id));
+  state.detail = { history: data.history, recent: data.recent, blacklisted: data.blacklisted };
+  state.messages = data.messages;
+  setView('ticket');
+  markRead(id);
+  $$('#list li').forEach((li) => li.classList.toggle('active', Number(li.dataset.id) === id));
+  $(`#list li[data-id="${id}"]`)?.scrollIntoView({ block: 'nearest' });
 
   renderHeader();
-  const box = $('#messages');
-  box.innerHTML = data.messages.map(messageHtml).join('');
-  box.scrollTop = box.scrollHeight;
-  if (state.canHandle && data.ticket.status === 'open' && matchMedia('(min-width: 801px)').matches) $('#input').focus();
+  renderInfo();
+  renderMessages(true);
+  if (switching) {
+    setMode('reply');
+    input.value = localStorage.getItem(`tk.draft.${id}`) || '';
+    autosize();
+  }
+  if (state.canHandle && data.ticket.status === 'open' && matchMedia('(min-width: 861px)').matches) input.focus();
 }
 
 function renderHeader() {
   const t = state.current;
-  $('#t-subject').textContent = `#${t.id} · ${t.subject}`;
-  const tl = typeLabel(t);
-  const meta = [
-    `<span class="badge ${t.status}">${t.status}</span>`,
-    tl ? `<span class="badge type">${esc(tl)}</span>` : '',
-    `<span>by ${esc(t.user_name)}</span>`,
-    `<span>opened ${new Date(t.created_at).toLocaleString()}</span>`,
-  ];
-  if (t.claimed_by_name) meta.push(`<span class="badge claimed">claimed: ${esc(t.claimed_by_name)}</span>`);
-  $('#t-meta').innerHTML = meta.filter(Boolean).join('');
-
   const open = t.status === 'open';
   const staff = state.canHandle;
-  $('#claim').hidden = !staff || !open || !!t.claimed_by;
+  $('#t-no').innerHTML = `FILE #<b>${fileNo(t.id)}</b>${t.type_name ? ` · ${esc(typeLabel(t).toUpperCase())}` : ''}`;
+  const subj = $('#t-subject');
+  subj.textContent = t.subject;
+  subj.classList.toggle('editable', staff);
+  subj.title = staff ? 'Click to rename' : '';
+  const meta = [
+    `<span class="chip mono ${t.status}">${t.status}</span>`,
+    prioChip(t.priority),
+    t.claimed_by_name && open ? `<span class="chip claimed">Claimed by ${t.claimed_by === state.me.id ? 'you' : esc(t.claimed_by_name)}</span>` : '',
+    `<span>by ${esc(t.user_name)}</span>`,
+    `<span title="${esc(new Date(t.created_at).toLocaleString())}">opened ${ago(t.created_at)}${ago(t.created_at) === 'now' ? '' : ' ago'}</span>`,
+    t.rating ? `<span>${stars(t.rating)}</span>` : '',
+  ];
+  $('#t-meta').innerHTML = meta.filter(Boolean).join('');
+
+  $('#t-priority').hidden = !staff || !open;
+  $('#t-priority').value = t.priority || 'normal';
+  $('#t-transfer').hidden = !staff || !open || state.types.size < 2;
+  $('#t-transfer').value = String(t.type_id);
+  $('#claim').hidden = !staff || !open || t.claimed_by === state.me.id;
+  $('#claim').textContent = t.claimed_by ? 'Take over' : 'Claim';
+  $('#unclaim').hidden = !staff || !open || !t.claimed_by;
   $('#close').hidden = !staff || !open;
+  $('#more-menu').hidden = false;
+  $('#more-pop [data-act="rename"]').hidden = !staff;
+  $('#t-download').href = `/api/tickets/${t.id}/transcript.html`;
   $('#composer').hidden = !staff || !open;
   const note = $('#closed-note');
   note.hidden = open && staff;
-  note.textContent = open
+  note.innerHTML = open
     ? 'Reply in the Discord channel — only staff for this ticket type can reply here.'
-    : `Closed ${t.closed_at ? new Date(t.closed_at).toLocaleString() : ''} by ${t.closed_by || 'unknown'}${t.close_reason ? ` — ${t.close_reason}` : ''}`;
+    : `<b>Closed</b> ${t.closed_at ? esc(new Date(t.closed_at).toLocaleString()) : ''} by ${esc(t.closed_by || 'unknown')}${t.close_reason ? ` — ${esc(t.close_reason)}` : ''}`;
 }
 
-function messageHtml(m) {
-  state.messageIds.add(m.id);
+function renderInfo() {
+  const t = state.current;
+  const box = $('#t-info');
+  if (!state.canHandle) { box.innerHTML = ''; $('#ticket').classList.add('no-info'); return; }
+  $('#ticket').classList.toggle('no-info', localStorage.getItem('tk.info') === 'off');
+  const h = state.detail?.history || {};
+  const rows = [
+    ['Type', esc(typeLabel(t) || '—')],
+    ['Priority', esc(t.priority || 'normal')],
+    ['Opened', esc(fmtDate(t.created_at))],
+    ['First response', t.first_response_at ? dur(t.first_response_at - t.created_at) : (t.status === 'open' ? '<span class="chip warn">waiting</span>' : '—')],
+    ['Messages', t.message_count],
+  ];
+  if (t.status === 'closed') rows.push(['Time to close', dur(t.closed_at - t.created_at)]);
+  if (t.rating) rows.push(['Rating', stars(t.rating)]);
+  const answers = (t.answers || []).length > 1
+    ? `<section><h4>Form answers</h4><dl class="qa">${t.answers.map((a) => `<dt>${esc(a.q)}</dt><dd>${esc(a.a || '—')}</dd>`).join('')}</dl></section>` : '';
+  const recent = (state.detail?.recent || []).map((r) => `<li><a href="#/t/${r.id}">#${fileNo(r.id)} · ${esc(r.subject)}</a><span class="chip mono ${r.status}">${r.status}</span></li>`).join('');
+  box.innerHTML = `
+    <section>
+      <div class="who"><img class="av-img" src="${esc(t.user_avatar || defaultAvatar)}" alt="">
+        <div><b>${esc(t.user_name)}</b><span class="file-no">${esc(t.user_id)}</span></div></div>
+      <div class="chips" style="margin-top:8px">
+        <span class="chip">${h.total || 1} ticket${h.total === 1 ? '' : 's'} total</span>
+        ${h.open > 1 ? `<span class="chip warn">${h.open} open</span>` : ''}
+        ${h.avg_rating ? `<span class="chip">avg ${Number(h.avg_rating).toFixed(1)} ★</span>` : ''}
+        ${state.detail?.blacklisted ? '<span class="chip bad">blacklisted</span>' : ''}
+      </div>
+    </section>
+    <section><h4>File</h4><dl class="kv">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl></section>
+    ${answers}
+    ${recent ? `<section><h4>Earlier tickets</h4><ul class="recent">${recent}</ul></section>` : ''}`;
+}
+
+function messageHtml(m, prev) {
   let html = '';
-  const prev = state.lastMsg;
   if (!prev || new Date(prev.created_at).toDateString() !== new Date(m.created_at).toDateString()) {
     html += `<div class="day">${fmtDay(m.created_at)}</div>`;
   }
-  if (!m.author_id) {
-    state.lastMsg = m;
-    return `${html}<div class="sys">${esc(m.content)} · ${fmtTime(m.created_at)}</div>`;
-  }
-  const cont = prev && prev.author_id === m.author_id && m.created_at - prev.created_at < 5 * 60_000 && !html;
-  state.lastMsg = m;
+  if (!m.author_id) return `${html}<div class="sys" data-mid="${esc(m.id)}"><span>${esc(m.content)}</span><time>${fmtTime(m.created_at)}</time></div>`;
+  const cont = prev && prev.author_id === m.author_id && !!prev.is_note === !!m.is_note && m.created_at - prev.created_at < 5 * 60_000 && !html;
 
   const atts = (m.attachments || [])
     .filter((a) => /^https:\/\//.test(a.url))
@@ -302,56 +462,177 @@ function messageHtml(m) {
       : `<a class="file" href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">📎 ${esc(a.name)}</a>`)
     .join('');
 
-  return `${html}<div class="msg${cont ? ' cont' : ''}">
-    <img class="avatar" src="${esc(m.author_avatar || defaultAvatar)}" alt="" loading="lazy">
+  const tag = m.is_note ? '<span class="m-tag">INTERNAL NOTE</span>' : m.is_staff ? '<span class="m-tag">STAFF</span>' : '';
+  const cls = ['msg', cont ? 'cont' : '', m.is_note ? 'note' : '', m.deleted ? 'deleted' : ''].filter(Boolean).join(' ');
+  return `${html}<div class="${cls}" data-mid="${esc(m.id)}">
+    <img class="av-img" src="${esc(m.author_avatar || defaultAvatar)}" alt="" loading="lazy">
     <div class="m-body">
-      ${cont ? '' : `<div class="m-head"><span class="m-name${m.is_staff ? ' staff' : ''}">${esc(m.author_name)}</span>${m.is_staff ? '<span class="m-tag">STAFF</span>' : ''}<span class="m-time">${fmtTime(m.created_at)}${m.via_web ? ' · via web' : ''}</span></div>`}
-      ${m.content ? `<div class="m-text">${md(m.content)}</div>` : ''}
+      ${cont ? '' : `<div class="m-head"><span class="m-name${m.is_staff ? ' staff' : ''}">${esc(m.author_name)}</span>${tag}<span class="m-time">${fmtTime(m.created_at)}${m.via_web && !m.is_note ? ' · via web' : ''}</span></div>`}
+      ${m.content ? `<div class="m-text">${md(m.content)}${m.edited_at ? '<span class="m-edited">(edited)</span>' : ''}${m.deleted ? '<span class="m-edited">(deleted in Discord)</span>' : ''}</div>` : ''}
       ${atts ? `<div class="m-att">${atts}</div>` : ''}
     </div>
   </div>`;
 }
 
-function appendMessage(m) {
-  if (state.messageIds.has(m.id)) return;
+function renderMessages(toBottom = false) {
   const box = $('#messages');
-  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
-  box.insertAdjacentHTML('beforeend', messageHtml(m));
+  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
+  box.innerHTML = state.messages.map((m, i) => messageHtml(m, state.messages[i - 1])).join('')
+    || '<div class="sys"><span>No messages yet.</span></div>';
+  if (toBottom || nearBottom) box.scrollTop = box.scrollHeight;
+}
+
+function appendMessage(m) {
+  if (state.messages.some((x) => x.id === m.id)) return;
+  const box = $('#messages');
+  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
+  const prev = state.messages[state.messages.length - 1];
+  state.messages.push(m);
+  if (!prev) return renderMessages(true);
+  box.insertAdjacentHTML('beforeend', messageHtml(m, prev));
   if (nearBottom || m.author_id === state.me.id) box.scrollTop = box.scrollHeight;
 }
 
-$('#back').onclick = () => { location.hash = ''; };
+function replaceMessage(m) {
+  const i = state.messages.findIndex((x) => x.id === m.id);
+  if (i < 0) return;
+  state.messages[i] = m;
+  renderMessages();
+}
+
+$('#back').onclick = () => { location.hash = '#/'; };
+
+// ---------- Ticket actions ----------
+async function act(path, body, okText) {
+  try {
+    await post(`/api/tickets/${state.current.id}/${path}`, body);
+    if (okText) toast(okText, true);
+    return true;
+  } catch (e) { toast(e.message); return false; }
+}
 
 $('#claim').onclick = async () => {
-  try { await api(`/api/tickets/${state.current.id}/claim`, { method: 'POST' }); }
-  catch (e) { toast(e.message); }
+  const t = state.current;
+  if (t.claimed_by && t.claimed_by !== state.me.id && !confirm(`${t.claimed_by_name} has claimed this ticket. Take it over?`)) return;
+  act('claim', { force: !!t.claimed_by });
+};
+$('#unclaim').onclick = () => act('unclaim', {}, 'Released');
+$('#t-priority').onchange = (e) => act('priority', { priority: e.target.value });
+$('#t-transfer').onchange = async (e) => {
+  const type = state.types.get(Number(e.target.value));
+  if (!confirm(`Move this ticket to "${type?.name}"? Its team gets access and is pinged; the claim is released.`)) {
+    e.target.value = String(state.current.type_id);
+    return;
+  }
+  act('transfer', { type_id: Number(e.target.value) }, `Moved to ${type?.name}`);
 };
 
-$('#close').onclick = async () => {
-  const reason = prompt('Close reason (optional):');
-  if (reason === null) return;
-  try {
-    await api(`/api/tickets/${state.current.id}/close`, { method: 'POST', body: JSON.stringify({ reason }) });
-    toast('Ticket closed', true);
-  } catch (e) { toast(e.message); }
-};
+function promptDialog(title, label, value) {
+  const dlg = $('#prompt-dlg');
+  $('[data-title]', dlg).textContent = title;
+  $('[data-label]', dlg).textContent = label;
+  dlg.querySelector('input').value = value || '';
+  dlg.returnValue = '';
+  dlg.showModal();
+  dlg.querySelector('input').select();
+  return new Promise((resolve) => dlg.addEventListener('close', () => resolve(dlg.returnValue === 'ok' ? dlg.querySelector('input').value.trim() : null), { once: true }));
+}
 
-// Composer
+async function rename() {
+  if (!state.canHandle) return;
+  const subject = await promptDialog('Rename ticket', 'Subject', state.current.subject);
+  if (subject && subject !== state.current.subject) act('rename', { subject }, 'Renamed');
+}
+$('#t-subject').onclick = rename;
+
+$('#close').onclick = () => {
+  const dlg = $('#close-dlg');
+  $('#close-no').textContent = `#${fileNo(state.current.id)}`;
+  dlg.querySelector('textarea').value = '';
+  dlg.returnValue = '';
+  dlg.showModal();
+};
+$('#close-dlg').addEventListener('close', async (e) => {
+  const dlg = e.target;
+  if (dlg.returnValue !== 'ok' || !state.current) return;
+  const reason = dlg.querySelector('textarea').value.trim();
+  act('close', { reason }, 'Ticket closed');
+});
+
+// "More" menu
+const morePop = $('#more-pop');
+$('#more-menu').onclick = (e) => {
+  e.stopPropagation();
+  morePop.hidden = !morePop.hidden;
+  $('#more-menu').setAttribute('aria-expanded', String(!morePop.hidden));
+};
+morePop.onclick = async (e) => {
+  const b = e.target.closest('[data-act]');
+  morePop.hidden = true;
+  if (!b) return;
+  if (b.dataset.act === 'rename') rename();
+  if (b.dataset.act === 'info') {
+    const tk = $('#ticket');
+    if (matchMedia('(max-width: 1100px)').matches) tk.classList.toggle('show-info');
+    else {
+      const off = !tk.classList.contains('no-info');
+      tk.classList.toggle('no-info', off);
+      localStorage.setItem('tk.info', off ? 'off' : 'on');
+    }
+  }
+  if (b.dataset.act === 'copy') {
+    await navigator.clipboard?.writeText(`${location.origin}/#/t/${state.current.id}`).catch(() => {});
+    toast('Link copied', true);
+  }
+};
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('#more-pop, #more-menu')) morePop.hidden = true;
+  if (!e.target.closest('.snip')) $('#snip-pop').hidden = true;
+});
+
+// ---------- Composer ----------
 const input = $('#input');
-const autosize = () => { input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 200)}px`; };
-input.addEventListener('input', autosize);
+const autosize = () => {
+  input.style.height = 'auto';
+  input.style.height = `${Math.min(input.scrollHeight, 220)}px`;
+  $('#count').textContent = input.value.length > 1500 ? `${input.value.length} / 2000` : '';
+};
+function saveDraft() {
+  if (!state.current) return;
+  const key = `tk.draft.${state.current.id}`;
+  if (input.value.trim()) localStorage.setItem(key, input.value); else localStorage.removeItem(key);
+}
+input.addEventListener('input', () => { autosize(); saveDraftSoon(); });
+const saveDraftSoon = debounce(saveDraft, 400);
 input.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#composer').requestSubmit(); }
+  if (e.key === 'Escape') input.blur();
 });
+
+function setMode(mode) {
+  state.mode = mode;
+  $$('#mode button').forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
+  $('#composer').classList.toggle('note', mode === 'note');
+  input.placeholder = mode === 'note'
+    ? 'Write an internal note… only staff see this'
+    : 'Reply in the ticket… (Enter to send, Shift+Enter for a new line)';
+  $('#mode-hint').textContent = mode === 'note'
+    ? 'Internal notes stay on the dashboard. They are never posted in Discord or shown to the opener.'
+    : 'Posted in the Discord channel under your name.';
+  $('#composer button[type=submit]').textContent = mode === 'note' ? 'Add note' : 'Send';
+}
+$('#mode').onclick = (e) => { const b = e.target.closest('[data-mode]'); if (b) { setMode(b.dataset.mode); input.focus(); } };
+
 $('#composer').onsubmit = async (e) => {
   e.preventDefault();
   const content = input.value.trim();
   if (!content || !state.current) return;
-  const btn = e.target.querySelector('button');
+  const btn = e.target.querySelector('button[type=submit]');
   btn.disabled = true;
   try {
-    const { message } = await api(`/api/tickets/${state.current.id}/messages`, { method: 'POST', body: JSON.stringify({ content }) });
+    const { message } = await post(`/api/tickets/${state.current.id}/messages`, { content, note: state.mode === 'note' });
     input.value = '';
+    localStorage.removeItem(`tk.draft.${state.current.id}`);
     autosize();
     appendMessage(message);
   } catch (err) {
@@ -362,31 +643,258 @@ $('#composer').onsubmit = async (e) => {
   }
 };
 
-// ---------- Settings: ticket types & panels (Manage Server only) ----------
-const settings = { meta: null, types: [], panels: [], editing: null };
-const STYLE_NAMES = { Primary: 'Blurple', Secondary: 'Grey', Success: 'Green', Danger: 'Red' };
-
-function emojiHtml(e) {
-  const m = /^<(a?):\w+:(\d+)>$/.exec(e || '');
-  if (m) return `<img src="https://cdn.discordapp.com/emojis/${m[2]}.${m[1] ? 'gif' : 'png'}?size=32" alt="" style="width:1.2em;height:1.2em;vertical-align:middle">`;
-  return esc(e || '');
+// Saved replies picker
+const snipPop = $('#snip-pop');
+function renderSnipList(filter = '') {
+  const f = filter.toLowerCase();
+  const list = state.snippets.filter((s) => s.name.toLowerCase().includes(f) || s.content.toLowerCase().includes(f));
+  $('[data-snip-list]', snipPop).innerHTML = list.length
+    ? list.map((s, i) => `<button type="button" data-snip="${s.id}" class="${i === 0 ? 'hl' : ''}"><b>${esc(s.name)}</b><small>${esc(s.content)}</small></button>`).join('')
+    : `<p class="hint" style="padding:8px 10px">${state.snippets.length ? 'No match.' : state.me.isAdmin ? 'No saved replies yet — add them in Settings.' : 'No saved replies yet.'}</p>`;
 }
+function insertSnippet(id) {
+  const s = state.snippets.find((x) => x.id === Number(id));
+  if (!s) return;
+  const t = state.current;
+  const text = s.content
+    .replace(/\{user\}/g, t?.user_name || '')
+    .replace(/\{staff\}/g, state.me.name)
+    .replace(/\{ticket\}/g, t ? `#${t.id}` : '');
+  const start = input.selectionStart ?? input.value.length;
+  input.value = input.value.slice(0, start) + text + input.value.slice(input.selectionEnd ?? start);
+  snipPop.hidden = true;
+  autosize();
+  input.focus();
+}
+$('#snip-btn').onclick = async () => {
+  snipPop.hidden = !snipPop.hidden;
+  if (!snipPop.hidden) {
+    state.snippets = (await api('/api/snippets').catch(() => ({ snippets: state.snippets }))).snippets;
+    const f = $('[data-snip-filter]', snipPop);
+    f.value = '';
+    renderSnipList();
+    f.focus();
+  }
+};
+$('[data-snip-filter]', snipPop).oninput = (e) => renderSnipList(e.target.value);
+$('[data-snip-filter]', snipPop).onkeydown = (e) => {
+  const items = $$('[data-snip]', snipPop);
+  const i = items.findIndex((x) => x.classList.contains('hl'));
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    const j = Math.max(0, Math.min(items.length - 1, i + (e.key === 'ArrowDown' ? 1 : -1)));
+    items.forEach((x, k) => x.classList.toggle('hl', k === j));
+    items[j]?.scrollIntoView({ block: 'nearest' });
+  }
+  if (e.key === 'Enter') { e.preventDefault(); if (items[i]) insertSnippet(items[i].dataset.snip); }
+  if (e.key === 'Escape') { snipPop.hidden = true; input.focus(); }
+};
+snipPop.onclick = (e) => { const b = e.target.closest('[data-snip]'); if (b) insertSnippet(b.dataset.snip); };
+
+// ---------- Keyboard shortcuts ----------
+document.addEventListener('keydown', (e) => {
+  const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName) || document.activeElement?.isContentEditable;
+  if ($('dialog[open]')) return;
+  if (e.key === 'Escape' && !typing) {
+    if (!morePop.hidden || !snipPop.hidden) { morePop.hidden = true; snipPop.hidden = true; return; }
+    if (state.view !== 'empty') location.hash = '#/';
+    return;
+  }
+  if (typing || e.metaKey || e.ctrlKey || e.altKey) {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#search').focus(); }
+    return;
+  }
+  const k = e.key.toLowerCase();
+  if (k === '/') { e.preventDefault(); $('#search').focus(); $('#search').select(); }
+  if (k === 'j' || k === 'k') {
+    if (!state.tickets.length) return;
+    const i = state.tickets.findIndex((t) => t.id === state.current?.id);
+    const j = i < 0 ? 0 : Math.max(0, Math.min(state.tickets.length - 1, i + (k === 'j' ? 1 : -1)));
+    location.hash = `#/t/${state.tickets[j].id}`;
+  }
+  if ((k === 'r' || k === 'n') && state.view === 'ticket' && !$('#composer').hidden) {
+    e.preventDefault();
+    setMode(k === 'n' ? 'note' : 'reply');
+    input.focus();
+  }
+});
+
+// ---------- Desktop notifications ----------
+function updateNotifyButton() {
+  const on = state.notify && 'Notification' in window && Notification.permission === 'granted';
+  $('#notify').setAttribute('aria-pressed', String(on));
+  $('#notify').title = on ? 'Desktop notifications on' : 'Turn on desktop notifications for new tickets';
+}
+$('#notify').onclick = async () => {
+  if (!('Notification' in window)) return toast('This browser does not support notifications');
+  if (state.notify) { state.notify = false; }
+  else {
+    const p = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
+    state.notify = p === 'granted';
+    if (!state.notify) toast('Notifications are blocked for this site in your browser settings');
+  }
+  localStorage.setItem('tk.notify', state.notify ? '1' : '0');
+  updateNotifyButton();
+};
+function notify(title, body, id) {
+  if (!state.notify || !('Notification' in window) || Notification.permission !== 'granted') return;
+  if (!document.hidden && state.current?.id === id) return;
+  const n = new Notification(title, { body, icon: '/assets/img/seal.png', tag: `ticket-${id}` });
+  n.onclick = () => { window.focus(); location.hash = `#/t/${id}`; n.close(); };
+}
+
+// ---------- Analytics ----------
+const analytics = { days: 14, type: '' };
+$('#a-range').onclick = (e) => {
+  const b = e.target.closest('[data-days]');
+  if (!b) return;
+  analytics.days = Number(b.dataset.days);
+  $$('#a-range button').forEach((x) => x.classList.toggle('on', x === b));
+  loadAnalytics();
+};
+$('#a-type').onchange = (e) => { analytics.type = e.target.value; loadAnalytics(); };
+
+function openAnalytics() {
+  setView('analytics');
+  loadAnalytics();
+}
+
+async function loadAnalytics() {
+  const body = $('#a-body');
+  if (!body.children.length) body.innerHTML = '<p class="a-empty">Adding up the figures…</p>';
+  let d;
+  try {
+    const p = new URLSearchParams({ days: analytics.days, tz: new Date().getTimezoneOffset() });
+    if (analytics.type) p.set('type', analytics.type);
+    d = await api(`/api/analytics?${p}`);
+  } catch (e) { body.innerHTML = `<p class="a-empty">${esc(e.message)}</p>`; return; }
+  renderAnalytics(d);
+}
+
+// One-series bar chart in the roster's "pulse" style. Each bar carries its tooltip text.
+function pulse(points, { short = false, label = (p) => p.label, tip = (p) => p.tipText } = {}) {
+  const max = Math.max(1, ...points.map((p) => p.v));
+  const peak = points.reduce((a, b) => (b.v > a.v ? b : a), points[0]);
+  const dense = points.length > 16;
+  const every = points.length > 45 ? 7 : points.length > 20 ? 3 : points.length > 8 ? 2 : 1;
+  return `<ol class="pulse${short ? ' short' : ''}${dense ? ' dense' : ''}">${points.map((p, i) => {
+    const cls = [p.hi ? 'hi' : '', p === peak && p.v ? 'peak' : '', p.v ? '' : 'zero', (points.length - 1 - i) % every ? 'nolabel' : ''].join(' ');
+    return `<li class="${cls}" data-tip="${esc(tip(p))}" aria-label="${esc(tip(p).replace(/\n/g, ': '))}"><i style="--v:${(p.v / max).toFixed(4)}" data-v="${p.v}"></i><span>${esc(label(p))}</span></li>`;
+  }).join('')}</ol>`;
+}
+
+function renderAnalytics(d) {
+  const t = d.totals;
+  const dayFmt = (ts) => new Date(ts).toLocaleDateString([], { day: 'numeric', month: 'short' });
+  const wkFmt = (ts) => new Date(ts).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
+  const last = d.series.length - 1;
+  const opened = d.series.map((s, i) => ({ v: s.opened, hi: i === last, label: dayFmt(s.day), tipText: `${wkFmt(s.day)}\n${s.opened} opened · ${s.closed} closed` }));
+  const closed = d.series.map((s, i) => ({ v: s.closed, hi: i === last, label: dayFmt(s.day), tipText: `${wkFmt(s.day)}\n${s.closed} closed · ${s.opened} opened` }));
+  const nowH = new Date().getHours();
+  const hours = d.hours.map((v, h) => ({ v, hi: h === nowH, label: `${String(h).padStart(2, '0')}`, tipText: `${String(h).padStart(2, '0')}:00–${String(h).padStart(2, '0')}:59\n${v} ticket${v === 1 ? '' : 's'} opened` }));
+  const ratedTotal = d.ratingDist.reduce((a, b) => a + b, 0);
+  const typeMax = Math.max(1, ...d.byType.map((x) => x.opened));
+  const typeName = (x) => {
+    const ty = state.types.get(x.type_id);
+    return ty ? `${ty.emoji && !ty.emoji.startsWith('<') ? `${ty.emoji} ` : ''}${ty.name}` : (x.type_name || 'Unknown');
+  };
+
+  if (!t.opened && !t.closed && !t.open_now) {
+    $('#a-body').innerHTML = `<p class="a-empty">No tickets in the last ${d.days} days.</p>`;
+    return;
+  }
+
+  $('#a-body').innerHTML = `
+    <dl class="a-figs">
+      <div><dt>Opened</dt><dd>${t.opened}</dd><div class="sub">${(t.opened / d.days).toFixed(1)} a day</div></div>
+      <div><dt>Closed</dt><dd>${t.closed}</dd><div class="sub">${t.open_now} open now</div></div>
+      <div><dt>First response</dt><dd>${dur(t.avg_first_response)}</dd><div class="sub">average</div></div>
+      <div><dt>Time to close</dt><dd>${dur(t.avg_resolution)}</dd><div class="sub">average</div></div>
+      <div><dt>Rating</dt><dd>${t.avg_rating ? Number(t.avg_rating).toFixed(2) : '—'}<small>${t.avg_rating ? '/ 5' : ''}</small></dd><div class="sub">${t.ratings} rating${t.ratings === 1 ? '' : 's'}</div></div>
+    </dl>
+
+    <section class="a-block">
+      <h3>Opened per day <small>${t.opened} in ${d.days} days</small></h3>
+      ${pulse(opened)}
+      <details><summary>Show as table</summary>
+        <table class="tbl"><thead><tr><th>Day</th><th class="n">Opened</th><th class="n">Closed</th></tr></thead>
+        <tbody>${d.series.map((s) => `<tr><td>${wkFmt(s.day)}</td><td class="n">${s.opened}</td><td class="n">${s.closed}</td></tr>`).join('')}</tbody></table>
+      </details>
+    </section>
+
+    <section class="a-block">
+      <h3>Closed per day <small>${t.closed} in ${d.days} days</small></h3>
+      ${pulse(closed)}
+    </section>
+
+    <section class="a-block">
+      <h3>By type <small>tickets opened</small></h3>
+      <table class="tbl"><thead><tr><th>Type</th><th style="width:40%">Opened</th><th class="n">First response</th><th class="n">Rating</th></tr></thead>
+      <tbody>${d.byType.map((x) => `<tr><td>${esc(typeName(x))}</td>
+        <td><div class="hbar"><i style="--v:${(x.opened / typeMax).toFixed(4)}"></i><b>${x.opened}</b></div></td>
+        <td class="n">${dur(x.avg_first_response)}</td><td class="n">${x.avg_rating ? Number(x.avg_rating).toFixed(1) : '—'}</td></tr>`).join('') || '<tr><td colspan="4" class="hint">No tickets opened.</td></tr>'}</tbody></table>
+    </section>
+
+    <section class="a-block">
+      <h3>When tickets come in <small>by hour, your time</small></h3>
+      ${pulse(hours, { short: true })}
+    </section>
+
+    <section class="a-block">
+      <h3>Ratings <small>${ratedTotal} received</small></h3>
+      <table class="tbl"><tbody>${[5, 4, 3, 2, 1].map((n) => {
+        const c = d.ratingDist[n - 1];
+        return `<tr><td style="width:96px">${stars(n)}</td><td><div class="hbar"><i style="--v:${ratedTotal ? (c / ratedTotal).toFixed(4) : 0}"></i><b>${c}</b></div></td></tr>`;
+      }).join('')}</tbody></table>
+    </section>
+
+    <section class="a-block wide">
+      <h3>Staff <small>last ${d.days} days</small></h3>
+      <table class="tbl"><thead><tr><th>Staff member</th><th class="n">Replies</th><th class="n">Notes</th><th class="n">Claimed</th><th class="n">Closed</th></tr></thead>
+      <tbody>${d.staff.map((s) => `<tr><td><span class="who"><img class="av-img" src="${esc(s.avatar || defaultAvatar)}" alt="">${esc(s.name || s.id)}</span></td>
+        <td class="n">${s.replies}</td><td class="n">${s.notes}</td><td class="n">${s.claimed}</td><td class="n">${s.closed}</td></tr>`).join('') || '<tr><td colspan="5" class="hint">No staff activity yet.</td></tr>'}</tbody></table>
+    </section>`;
+}
+
+// Tooltip for any [data-tip] mark
+const tip = $('#tip');
+document.addEventListener('pointerover', (e) => {
+  const el = e.target.closest('[data-tip]');
+  if (!el) { tip.hidden = true; return; }
+  const [head, ...rest] = el.dataset.tip.split('\n');
+  tip.innerHTML = `<b>${esc(head)}</b>${esc(rest.join(' '))}`;
+  tip.hidden = false;
+  const r = el.getBoundingClientRect();
+  const w = tip.offsetWidth;
+  tip.style.left = `${Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2))}px`;
+  tip.style.top = `${Math.max(8, r.top - tip.offsetHeight - 8)}px`;
+});
+
+// ---------- Settings (Manage Server only) ----------
+const settings = { meta: null, types: [], panels: [], snippets: [], blacklist: [], editing: null, editingSnippet: null, tab: 'types' };
+const STYLE_NAMES = { Primary: 'Blurple', Secondary: 'Grey', Success: 'Green', Danger: 'Red' };
 const roleById = (id) => settings.meta.roles.find((r) => r.id === id);
 const roleColor = (r) => (r && r.color !== '#000000' ? r.color : '#99aab5');
 
+$('#s-tabs').onclick = (e) => {
+  const b = e.target.closest('[data-tab]');
+  if (!b) return;
+  settings.tab = b.dataset.tab;
+  $$('#s-tabs button').forEach((x) => x.classList.toggle('on', x === b));
+  $$('[data-pane]').forEach((p) => (p.hidden = p.dataset.pane !== settings.tab));
+};
+
 async function openSettings() {
-  state.current = null;
-  $('#empty').hidden = true;
-  $('#ticket').hidden = true;
-  $('#settings').hidden = false;
-  $('#app').classList.add('viewing');
-  document.querySelectorAll('#list li.active').forEach((li) => li.classList.remove('active'));
+  setView('settings');
   try {
-    const [meta, t, p] = await Promise.all([api('/api/admin/meta'), api('/api/admin/types'), api('/api/admin/panels')]);
-    Object.assign(settings, { meta, types: t.types, panels: p.panels, editing: null });
+    const [meta, t, p, s, b] = await Promise.all([api('/api/admin/meta'), api('/api/admin/types'), api('/api/admin/panels'), api('/api/snippets'), api('/api/admin/blacklist')]);
+    Object.assign(settings, { meta, types: t.types, panels: p.panels, snippets: s.snippets, blacklist: b.entries, editing: null, editingSnippet: null });
   } catch (e) { toast(e.message); return; }
+  if (!settings.meta.ready) toast('The bot is still connecting to Discord — roles and channels will appear in a moment');
   renderTypes();
   renderPanels();
+  renderSnippets();
+  renderBlacklist();
 }
 
 async function reloadTypes() {
@@ -408,75 +916,94 @@ function rolesChips(t) {
 }
 
 function catChip(t) {
-  if (!t.category_id) return '<span class="chip">📁 Default category</span>';
+  if (!t.category_id) return '<span class="chip">Default category</span>';
   const c = settings.meta.categories.find((x) => x.id === t.category_id);
-  return c ? `<span class="chip">📁 ${esc(c.name)}</span>` : '<span class="chip warn">📁 deleted category</span>';
+  return c ? `<span class="chip">▸ ${esc(c.name)}</span>` : '<span class="chip warn">deleted category</span>';
 }
 
 function typeRow(t, idx) {
+  const qn = t.questions?.length || 1;
   return `<li class="${t.enabled ? '' : 'off'}" data-id="${t.id}">
-    <div class="type-emoji">${emojiHtml(t.emoji) || '🎫'}</div>
-    <div class="type-main">
-      <div class="type-name">${esc(t.name)}
-        ${t.enabled ? '' : '<span class="badge">disabled</span>'}
-        ${t.open_count ? `<span class="badge open">${t.open_count} open</span>` : ''}</div>
-      ${t.description ? `<div class="type-desc">${esc(t.description)}</div>` : ''}
-      <div class="chips">${rolesChips(t)}${catChip(t)}</div>
+    <div class="row-emoji">${emojiHtml(t.emoji) || '🎫'}</div>
+    <div class="row-main">
+      <div class="row-name">${esc(t.name)}
+        ${t.enabled ? '' : '<span class="chip mono">disabled</span>'}
+        ${t.open_count ? `<span class="chip open">${t.open_count} open</span>` : ''}</div>
+      ${t.description ? `<div class="row-desc">${esc(t.description)}</div>` : ''}
+      <div class="chips" style="margin-top:4px">${rolesChips(t)}${catChip(t)}<span class="chip">${qn + 1} form field${qn ? 's' : ''}</span></div>
     </div>
     <div class="row-actions">
-      <button class="btn" data-act="up" ${idx === 0 ? 'disabled' : ''} title="Move up">↑</button>
-      <button class="btn" data-act="down" ${idx === settings.types.length - 1 ? 'disabled' : ''} title="Move down">↓</button>
+      <button class="btn" data-act="up" ${idx === 0 ? 'disabled' : ''} title="Move up" aria-label="Move up">↑</button>
+      <button class="btn" data-act="down" ${idx === settings.types.length - 1 ? 'disabled' : ''} title="Move down" aria-label="Move down">↓</button>
       <button class="btn" data-act="edit">Edit</button>
-      <button class="btn btn-danger" data-act="delete">Delete</button>
+      <button class="btn danger" data-act="delete">Delete</button>
     </div>
   </li>`;
 }
 
+function questionRow(qq = {}) {
+  return `<div class="question">
+    <input class="field" data-q="label" maxlength="45" placeholder="Question (e.g. Your Roblox username)" value="${esc(qq.label || '')}">
+    <input class="field" data-q="placeholder" maxlength="100" placeholder="Hint (optional)" value="${esc(qq.placeholder || '')}">
+    <select class="field" data-q="style"><option value="paragraph" ${qq.style !== 'short' ? 'selected' : ''}>Long</option><option value="short" ${qq.style === 'short' ? 'selected' : ''}>Short</option></select>
+    <label class="check"><input type="checkbox" data-q="required" ${qq.required !== false ? 'checked' : ''}> Required</label>
+    <button class="btn sm" type="button" data-q-remove aria-label="Remove question">✕</button>
+  </div>`;
+}
+
 function editorHtml(t) {
   const { roles, categories, staffRoleId } = settings.meta;
-  const v = t || { name: '', emoji: '', description: '', role_ids: [], category_id: '', style: 'Primary', enabled: true };
+  const v = t || { name: '', emoji: '', description: '', role_ids: [], category_id: '', style: 'Primary', enabled: true, questions: null };
   const staff = roleById(staffRoleId);
-  return `<form class="editor form" id="type-form">
+  const qs = v.questions?.length ? v.questions : [{ label: 'Describe your issue', style: 'paragraph', required: true }];
+  return `<form class="editor form sheet" id="type-form">
+    <h3>${t ? `Edit “${esc(t.name)}”` : 'New ticket type'}</h3>
     <div class="grid2">
-      <label>Name <input name="name" maxlength="80" required value="${esc(v.name)}" placeholder="e.g. Billing"></label>
-      <label>Emoji <input name="emoji" maxlength="64" value="${esc(v.emoji || '')}" placeholder="💳 or <:name:id>"></label>
+      <label>Name <input name="name" class="field" maxlength="80" required value="${esc(v.name)}" placeholder="e.g. Billing"></label>
+      <label>Emoji <input name="emoji" class="field" maxlength="64" value="${esc(v.emoji || '')}" placeholder="💳 or <:name:id>"></label>
     </div>
     <label>Short description (shown on the panel)
-      <input name="description" maxlength="100" value="${esc(v.description || '')}" placeholder="Payments, refunds and invoices"></label>
+      <input name="description" class="field" maxlength="100" value="${esc(v.description || '')}" placeholder="Payments, refunds and invoices"></label>
     <div class="grid2">
       <label>Category for new ticket channels
-        <select name="category_id"><option value="">Default (from .env)</option>
+        <select name="category_id" class="field"><option value="">Default (from .env)</option>
           ${categories.map((c) => `<option value="${c.id}" ${c.id === v.category_id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
         </select></label>
       <label>Button colour
-        <select name="style">${Object.entries(STYLE_NAMES).map(([k, n]) => `<option value="${k}" ${k === v.style ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+        <select name="style" class="field">${Object.entries(STYLE_NAMES).map(([k, n]) => `<option value="${k}" ${k === v.style ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
     </div>
     <div>
-      <div class="muted" style="margin:0 0 5px">Roles that handle this type — they're pinged on new tickets and can see, reply, claim and close them.
-        <b>${esc(staff?.name || 'Head staff')}</b> always has access too.</div>
+      <p class="hint" style="margin-bottom:6px">Roles that handle this type — they're pinged on new tickets and can see, reply, claim and close them.
+        <b>${esc(staff?.name || 'Head staff')}</b> always has access too.</p>
       <div class="role-picker">
         <input type="search" placeholder="Filter roles…" data-role-filter>
         <div class="role-list">
           ${roles.filter((r) => r.id !== staffRoleId).map((r) => `<label data-name="${esc(r.name.toLowerCase())}">
             <input type="checkbox" name="role" value="${r.id}" ${v.role_ids.includes(r.id) ? 'checked' : ''}>
-            <span class="dot" style="background:${esc(roleColor(r))}"></span>${esc(r.name)}</label>`).join('') || '<div class="muted" style="padding:6px">No roles found.</div>'}
+            <span class="dot" style="background:${esc(roleColor(r))}"></span>${esc(r.name)}</label>`).join('') || '<div class="hint" style="padding:6px">No roles found.</div>'}
         </div>
       </div>
     </div>
+    <div>
+      <p class="hint" style="margin-bottom:6px">Form questions — asked after “Subject” when someone opens this type (up to 4).</p>
+      <div class="questions" data-questions>${qs.map(questionRow).join('')}</div>
+      <button class="linkish" type="button" data-q-add style="margin-top:8px">+ Add a question</button>
+    </div>
     <label class="check"><input type="checkbox" name="enabled" ${v.enabled ? 'checked' : ''}> Enabled (shown on the panel)</label>
-    <div class="muted" style="margin:0">Preview: <span class="preview-btn" data-preview></span></div>
-    <div style="display:flex;gap:8px">
-      <button class="btn btn-primary" type="submit">${t ? 'Save changes' : 'Create type'}</button>
+    <div class="preview">Button preview <span class="preview-btn" data-preview></span></div>
+    <div class="form-actions">
+      <button class="btn solid" type="submit">${t ? 'Save changes' : 'Create type'}</button>
       <button class="btn" type="button" data-act="cancel">Cancel</button>
     </div>
   </form>`;
 }
 
 function renderTypes() {
+  $('#types-count').textContent = `${settings.types.length} of 25`;
   $('#type-editor-slot').innerHTML = settings.editing === 'new' ? editorHtml(null) : '';
   $('#types').innerHTML = settings.types.length
     ? settings.types.map((t, idx) => (settings.editing === t.id ? `<li>${editorHtml(t)}</li>` : typeRow(t, idx))).join('')
-    : '<li class="muted">No ticket types yet — create one to get started.</li>';
+    : '<li class="empty-row">No ticket types yet — create one to get started.</li>';
   $('#new-type').disabled = settings.editing !== null || settings.types.length >= 25;
   if (settings.editing !== null) bindEditor();
 }
@@ -485,9 +1012,11 @@ function bindEditor() {
   const form = $('#type-form');
   const F = form.elements;
   const preview = form.querySelector('[data-preview]');
+  const qBox = form.querySelector('[data-questions]');
   const updatePreview = () => {
     preview.className = `preview-btn ${F.style.value}`;
     preview.innerHTML = `${emojiHtml(F.emoji.value.trim())} ${esc(F.name.value.trim() || 'Name')}`;
+    form.querySelector('[data-q-add]').hidden = qBox.children.length >= 4;
   };
   form.addEventListener('input', updatePreview);
   updatePreview();
@@ -495,17 +1024,31 @@ function bindEditor() {
     const f = e.target.value.toLowerCase();
     form.querySelectorAll('.role-list label').forEach((l) => (l.hidden = !l.dataset.name.includes(f)));
   };
+  form.querySelector('[data-q-add]').onclick = () => {
+    if (qBox.children.length < 4) qBox.insertAdjacentHTML('beforeend', questionRow({ style: 'short' }));
+    updatePreview();
+    qBox.lastElementChild?.querySelector('input')?.focus();
+  };
+  qBox.onclick = (e) => { if (e.target.closest('[data-q-remove]')) { e.target.closest('.question').remove(); updatePreview(); } };
   F.name.focus();
+  form.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   form.onsubmit = async (e) => {
     e.preventDefault();
+    const questions = $$('.question', qBox).map((row) => ({
+      label: $('[data-q="label"]', row).value.trim(),
+      placeholder: $('[data-q="placeholder"]', row).value.trim(),
+      style: $('[data-q="style"]', row).value,
+      required: $('[data-q="required"]', row).checked,
+    })).filter((x) => x.label);
     const body = {
       name: F.name.value, emoji: F.emoji.value, description: F.description.value,
       category_id: F.category_id.value || null, style: F.style.value, enabled: F.enabled.checked,
       role_ids: [...form.querySelectorAll('input[name=role]:checked')].map((x) => x.value),
+      questions,
     };
     const editingId = settings.editing;
     try {
-      if (editingId === 'new') await api('/api/admin/types', { method: 'POST', body: JSON.stringify(body) });
+      if (editingId === 'new') await post('/api/admin/types', body);
       else await api(`/api/admin/types/${editingId}`, { method: 'PUT', body: JSON.stringify(body) });
       settings.editing = null;
       await reloadTypes();
@@ -516,9 +1059,8 @@ function bindEditor() {
 }
 
 $('#new-type').onclick = () => { settings.editing = 'new'; renderTypes(); };
-$('#settings-back').onclick = () => { location.hash = ''; };
 
-$('#settings').addEventListener('click', async (e) => {
+$('[data-pane="types"]').addEventListener('click', async (e) => {
   const btn = e.target.closest('[data-act]');
   if (!btn) return;
   const act = btn.dataset.act;
@@ -528,9 +1070,7 @@ $('#settings').addEventListener('click', async (e) => {
   if (!type) return;
   try {
     if (act === 'edit') { settings.editing = id; renderTypes(); return; }
-    if (act === 'up' || act === 'down') {
-      await api(`/api/admin/types/${id}/move`, { method: 'POST', body: JSON.stringify({ dir: act }) });
-    }
+    if (act === 'up' || act === 'down') await post(`/api/admin/types/${id}/move`, { dir: act });
     if (act === 'delete') {
       const msg = `Delete "${type.name}"?` + (type.open_count ? `\n\n${type.open_count} open ticket(s) will stay open, but only head staff will be able to handle them.` : '');
       if (!confirm(msg)) return;
@@ -544,10 +1084,9 @@ $('#settings').addEventListener('click', async (e) => {
 function renderPanels() {
   const { channels } = settings.meta;
   $('#panels').innerHTML = settings.panels.map((p) => `<li>
-      <div class="type-main"><div class="type-name">#${esc(p.channel_name)}</div><div class="type-desc">${esc(p.title || 'Need help?')}</div></div>
-      <div class="row-actions">
-        <button class="btn btn-danger" data-panel="${esc(p.message_id)}">Delete</button>
-      </div></li>`).join('') || '<li class="muted">No panels posted yet.</li>';
+      <div class="row-main"><div class="row-name">#${esc(p.channel_name)}</div><div class="row-desc">${esc(p.title || 'Need help?')}</div></div>
+      <div class="row-actions"><button class="btn danger" data-panel="${esc(p.message_id)}">Delete</button></div></li>`).join('')
+    || '<li class="empty-row">No panels posted yet.</li>';
   const sel = $('#panel-form').elements.channel_id;
   sel.innerHTML = '<option value="">Choose a channel…</option>' + channels.map((c) => `<option value="${c.id}">#${esc(c.name)}</option>`).join('');
 }
@@ -568,7 +1107,7 @@ $('#panel-form').onsubmit = async (e) => {
   const btn = f.querySelector('button');
   btn.disabled = true;
   try {
-    await api('/api/admin/panels', { method: 'POST', body: JSON.stringify({ channel_id: f.elements.channel_id.value, title: f.elements.title.value, description: f.elements.description.value }) });
+    await post('/api/admin/panels', { channel_id: f.elements.channel_id.value, title: f.elements.title.value, description: f.elements.description.value });
     settings.panels = (await api('/api/admin/panels')).panels;
     renderPanels();
     f.reset();
@@ -577,29 +1116,128 @@ $('#panel-form').onsubmit = async (e) => {
   finally { btn.disabled = false; }
 };
 
+// Saved replies
+function snippetEditor(s) {
+  return `<form class="editor form sheet" id="snippet-form">
+    <h3>${s ? `Edit “${esc(s.name)}”` : 'New saved reply'}</h3>
+    <label>Name <input name="name" class="field" maxlength="60" required value="${esc(s?.name || '')}" placeholder="e.g. Greeting"></label>
+    <label>Text <textarea name="content" class="field" rows="5" maxlength="2000" required placeholder="Hi {user}, thanks for reaching out…">${esc(s?.content || '')}</textarea></label>
+    <p class="hint">Placeholders: <code>{user}</code> ticket opener, <code>{staff}</code> your name, <code>{ticket}</code> ticket number (filled in on the dashboard).</p>
+    <div class="form-actions"><button class="btn solid" type="submit">${s ? 'Save changes' : 'Create'}</button><button class="btn" type="button" data-snip-cancel>Cancel</button></div>
+  </form>`;
+}
+function renderSnippets() {
+  $('#snip-count').textContent = settings.snippets.length || '';
+  const ed = settings.editingSnippet;
+  $('#snippet-editor-slot').innerHTML = ed === 'new' ? snippetEditor(null) : '';
+  $('#snippets').innerHTML = settings.snippets.map((s) => (ed === s.id ? `<li>${snippetEditor(s)}</li>` : `<li data-sid="${s.id}">
+      <div class="row-main"><div class="row-name">${esc(s.name)}</div><div class="row-desc clamp">${esc(s.content)}</div>
+        <div class="file-no">Updated ${esc(fmtDate(s.updated_at))}${s.updated_by ? ` by ${esc(s.updated_by)}` : ''}</div></div>
+      <div class="row-actions"><button class="btn" data-snip-edit>Edit</button><button class="btn danger" data-snip-del>Delete</button></div></li>`)).join('')
+    || '<li class="empty-row">No saved replies yet.</li>';
+  $('#new-snippet').disabled = ed !== null;
+  const form = $('#snippet-form');
+  if (!form) return;
+  form.elements.name.focus();
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const body = { name: form.elements.name.value, content: form.elements.content.value };
+    try {
+      if (ed === 'new') await post('/api/snippets', body);
+      else await api(`/api/snippets/${ed}`, { method: 'PUT', body: JSON.stringify(body) });
+      settings.editingSnippet = null;
+      settings.snippets = state.snippets = (await api('/api/snippets')).snippets;
+      renderSnippets();
+      toast('Saved', true);
+    } catch (err) { toast(err.message); }
+  };
+}
+$('#new-snippet').onclick = () => { settings.editingSnippet = 'new'; renderSnippets(); };
+$('[data-pane="snippets"]').addEventListener('click', async (e) => {
+  if (e.target.closest('[data-snip-cancel]')) { settings.editingSnippet = null; renderSnippets(); return; }
+  const li = e.target.closest('li[data-sid]');
+  if (!li) return;
+  const id = Number(li.dataset.sid);
+  if (e.target.closest('[data-snip-edit]')) { settings.editingSnippet = id; renderSnippets(); }
+  if (e.target.closest('[data-snip-del]') && confirm('Delete this saved reply?')) {
+    try {
+      await api(`/api/snippets/${id}`, { method: 'DELETE' });
+      settings.snippets = state.snippets = (await api('/api/snippets')).snippets;
+      renderSnippets();
+    } catch (err) { toast(err.message); }
+  }
+});
+
+// Blacklist
+function renderBlacklist() {
+  $('#bl-count').textContent = settings.blacklist.length || '';
+  $('#blacklist').innerHTML = settings.blacklist.map((b) => `<li data-uid="${esc(b.user_id)}">
+      <div class="row-main"><div class="row-name">${esc(b.user_name || 'Unknown user')} <span class="file-no">${esc(b.user_id)}</span></div>
+        <div class="row-desc">${esc(b.reason || 'No reason given')} · by ${esc(b.added_by || '—')} · ${esc(fmtDate(b.created_at))}</div></div>
+      <div class="row-actions"><button class="btn" data-unblock>Unblock</button></div></li>`).join('')
+    || '<li class="empty-row">Nobody is blocked.</li>';
+}
+$('#bl-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const f = e.target;
+  try {
+    await post('/api/admin/blacklist', { user_id: f.elements.user_id.value.trim(), reason: f.elements.reason.value });
+    settings.blacklist = (await api('/api/admin/blacklist')).entries;
+    renderBlacklist();
+    f.reset();
+    toast('Blocked', true);
+  } catch (err) { toast(err.message); }
+};
+$('#blacklist').onclick = async (e) => {
+  const li = e.target.closest('li[data-uid]');
+  if (!li || !e.target.closest('[data-unblock]')) return;
+  try {
+    await api(`/api/admin/blacklist/${li.dataset.uid}`, { method: 'DELETE' });
+    settings.blacklist = (await api('/api/admin/blacklist')).entries;
+    renderBlacklist();
+  } catch (err) { toast(err.message); }
+};
+
 // ---------- Live updates ----------
 function connectEvents() {
   const es = new EventSource('/api/events');
   const dot = $('#live');
   es.onopen = () => {
     dot.classList.add('on');
+    dot.textContent = 'Live';
     // Catch up on anything missed while disconnected.
     if (connectEvents.seen) { loadList().catch(() => {}); if (state.current) openTicket(state.current.id); }
     connectEvents.seen = true;
   };
-  es.onerror = () => dot.classList.remove('on');
+  es.onerror = () => { dot.classList.remove('on'); dot.textContent = 'Reconnecting'; };
   es.onmessage = (e) => {
     const ev = JSON.parse(e.data);
     if (ev.ticket) upsertTicket(ev.ticket, { flash: ev.type === 'ticket.created' });
+    if (ev.type === 'ticket.created' && state.me.isStaff && ev.ticket.user_id !== state.me.id) {
+      markUnread(ev.ticket.id);
+      notify(`New ticket #${fileNo(ev.ticket.id)} · ${typeLabel(ev.ticket)}`, `${ev.ticket.user_name}: ${ev.ticket.subject}`, ev.ticket.id);
+    }
     if (ev.type === 'message.created') {
-      const tid = ev.message.ticket_id;
+      const m = ev.message;
+      const tid = m.ticket_id;
       if (!ev.ticket) {
         const t = state.tickets.find((x) => x.id === tid);
-        if (t) { t.message_count += 1; t.last_activity = ev.message.created_at; renderList(); }
+        if (t) {
+          t.message_count += 1;
+          if (m.author_id && !m.is_note) t.last_activity = m.created_at;
+          if (state.sort === 'activity') state.tickets.sort(compare);
+          renderList();
+        }
       }
-      if (state.current?.id === tid) appendMessage(ev.message);
+      if (state.current?.id === tid) appendMessage(m);
+      else if (m.author_id && m.author_id !== state.me.id) {
+        markUnread(tid);
+        const t = state.tickets.find((x) => x.id === tid);
+        if (t && (t.claimed_by === state.me.id || t.user_id === state.me.id)) notify(`${m.author_name} · #${fileNo(tid)}`, m.content || 'Sent an attachment', tid);
+      }
     }
-    if (state.me.isStaff && ev.type !== 'message.created') loadStats();
+    if (ev.type === 'message.updated' && state.current?.id === ev.message.ticket_id) replaceMessage(ev.message);
+    if (state.me.isStaff && ev.type !== 'message.created' && ev.type !== 'message.updated') loadStats();
   };
 }
 

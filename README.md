@@ -2,26 +2,37 @@
 
 A Discord ticket bot with a fast web dashboard where staff can see, reply to, claim and close tickets in real time.
 
-**Ticket types (new)**
-- Create as many types as you like (up to 25) from **Settings ⚙️** on the dashboard, e.g. *General Support*, *Billing*, *Report a player*
-- Each type has: name, emoji (normal or custom), short description, button colour, its own **handling roles**, and optionally its own **category**
+**Ticket types**
+- Create up to 25 types from **Settings** on the dashboard, e.g. *General Support*, *Rank Appeals*, *Event Hosting*
+- Each type has: name, emoji, short description, button colour, its own **handling roles**, optional **category**, and its own **form** (up to 4 questions after the subject, short or long, required or optional)
 - The panel shows one button per type. Editing, reordering, disabling or deleting a type updates every posted panel instantly
-- New tickets ping only that type's roles, and only those roles (plus head staff) can see the channel
 
 **Bot**
-- `/panel` (or *Post panel* on the dashboard) posts the ticket panel → user picks a type and fills a short form → private channel like `billing-0007` is created
-- Claim / Close buttons in each ticket, plus `/claim`, `/close [reason]`, `/add @user`, `/remove @user`
-- Every message is saved; on close a summary + transcript link goes to your log channel and the user's DMs
-- One-open-ticket-per-user limit (configurable)
+- `/panel` (or *Post panel* on the dashboard) posts the ticket panel → user picks a type and fills its form → private channel like `rank-appeals-0007` is created, and that type's team is pinged
+- Buttons in each ticket: **Claim**, **Close** (asks for an optional reason) and **Open on dashboard**
+- Staff commands inside a ticket: `/claim`, `/unclaim`, `/close [reason]`, `/add @user`, `/remove @user`, `/priority`, `/rename`, `/transfer <type>` (moves it to another team: swaps access, renames, moves category, pings the new roles), `/snippet <saved reply>`, `/note <text>` (internal note)
+- `/blacklist add|remove|check` stops someone opening tickets; `/ticketstats` shows the last 7 days
+- Every message is saved, and **edits and deletes are mirrored** into the transcript (deleted messages are kept, struck through)
+- On close: summary + a **self-contained HTML transcript file** go to your log channel (so the record survives without the dashboard), and the opener gets a DM with **1–5 star rating** buttons
+- Optional **inactivity auto-close**: warns after `AUTO_CLOSE_HOURS` of silence, closes after `AUTO_CLOSE_GRACE_HOURS` more unless someone replies
+- Tracks **first response time**, claim time and who closed each ticket, for analytics
+- Bot status shows how many tickets are open
 
-**Dashboard**
-- Log in with Discord. Staff (your staff role or Manage Server) see everything; regular users see only their own tickets/transcripts
-- Live updates over Server-Sent Events — new tickets and messages appear instantly, no refresh
-- Reply from the browser (the bot posts it in the channel under your name), claim, close with a reason
-- Filters (Open / Unclaimed / Mine / Closed / All), search by subject, user, user ID or `#id`, stats bar
-- Works on phones (single-pane layout)
+**Dashboard** (themed after the R&A roster: paper and night themes, sage accent, Schola / Instrument Sans / Plex Mono, ruled ledgers)
+- Log in with Discord. Staff see the tickets of the types they handle; regular users see only their own tickets/transcripts
+- Live updates over Server-Sent Events — new tickets, messages, edits and status changes appear instantly
+- Reply from the browser, or write **internal notes** that only staff see (never posted to Discord or shown to the opener)
+- **Saved replies** with `{user}`, `{staff}`, `{ticket}` placeholders, picked from the composer
+- Set **priority** (low / normal / high / urgent), **transfer** to another type, claim, **take over** someone else's claim, release, rename, close with a reason, download the transcript
+- Details panel: the opener's history (ticket count, open tickets, average rating, blacklist status), their form answers and earlier tickets
+- Filters (Open / Unclaimed / Mine / Closed / All, type, priority), sort (newest, recent activity, priority, oldest), search by subject, user, claimer, `#id`, user ID **or message text**
+- **Analytics**: opened and closed per day, average first response and time to close, ratings, tickets by type, busiest hours, and a staff table (replies, notes, claims, closes) for 7 / 14 / 30 / 90 days
+- Unread markers, desktop notifications for new tickets, drafts kept per ticket, keyboard shortcuts (`/` search, `J`/`K` next/previous, `R` reply, `N` note, `Esc` back)
+- Auto / Light / Dark theme switch; works on phones (single-pane layout)
 
-**Why it's fast:** SQLite in WAL mode with indexes and prepared statements (list queries ≈1 ms), push updates instead of polling, gzip, cached static assets, vanilla JS with no framework or build step.
+**Why it's fast:** SQLite in WAL mode with indexes and prepared statements, push updates instead of polling, gzip, long-cached fonts and images, vanilla JS with no framework or build step.
+
+**Hardened:** Content-Security-Policy, CSRF header check, per-user write rate limit, staff-only data (notes, user history) never sent to ticket openers, clean shutdown on SIGTERM.
 
 ---
 
@@ -57,7 +68,7 @@ Upgrading from the first version? Just replace the files and restart — the dat
 ## Who can do what
 | Who | How they're identified | Can |
 |---|---|---|
-| Admin | **Manage Server** permission | Everything, plus Settings (ticket types & panels) |
+| Admin | **Manage Server** permission | Everything, plus Settings (ticket types, panels, saved replies, blacklist) |
 | Head staff | `STAFF_ROLE_ID` | See and handle **every** ticket type |
 | Type staff | Has a role assigned to a ticket type | See, reply, claim and close tickets **of that type only** — in Discord and on the dashboard |
 | Users | Everyone else | Open tickets; read their own transcripts on the dashboard |
@@ -109,11 +120,15 @@ src/bot.js     discord.js bot: panel, modal, channels, commands, message logging
 src/web.js     Express: Discord OAuth, JSON API, SSE live stream, static files
 src/db.js      SQLite schema, migrations, prepared queries
 src/access.js  who can see/handle which ticket types
+src/transcript.js  standalone HTML transcripts (log channel + download)
 src/bus.js     in-process event bus (bot → browsers)
-public/        dashboard (index.html, app.js, style.css)
+public/        dashboard (index.html, app.js, style.css, theme.js)
+public/assets/ fonts (Schola, Instrument Sans, Plex Mono — licences included) and the seal
 ```
 
 ## Notes
 - Discord attachment links in old transcripts expire after a while (Discord signs CDN URLs). Text is kept forever.
 - The bot is built for one server (`GUILD_ID`). Slash commands are registered to that server on start, so they show up instantly.
-- Message edits/deletes in Discord aren't mirrored; the transcript keeps the original message.
+- Message edits and deletes are mirrored while the ticket is open. A deleted message stays in the transcript, struck through.
+- To use your own logo, replace `public/assets/img/seal.png` (and `touch-icon.png`); set `BRAND_NAME` and `EMBED_COLOR` in `.env`.
+- Health check: `GET /healthz` returns `{ ok, discord }`.
