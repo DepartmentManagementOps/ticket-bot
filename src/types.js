@@ -1,4 +1,4 @@
-// Ticket type create/edit/delete, shared by the dashboard API and /setup in Discord so both follow the same rules.
+// Ticket type create/edit/delete rules (dashboard → Settings → Ticket types).
 // Every change emits a 'config' event; the bot re-renders posted panels when it hears one.
 const { db, q, getTypes, getType, invalidateTypes } = require('./db');
 const bus = require('./bus');
@@ -39,8 +39,12 @@ function validateType(body) {
   if (!validateEmoji(emoji)) return { error: 'Emoji must be a single emoji or a custom emoji like <:name:123456789012345678>' };
   const roleIds = Array.isArray(body.role_ids) ? [...new Set(body.role_ids.map(String))] : [];
   if (roleIds.some((r) => !SNOWFLAKE.test(r)) || roleIds.length > 25) return { error: 'Invalid roles' };
+  const userIds = Array.isArray(body.user_ids) ? [...new Set(body.user_ids.map(String))] : [];
+  if (userIds.some((u) => !SNOWFLAKE.test(u)) || userIds.length > 25) return { error: 'People must be Discord user IDs (up to 25)' };
   const categoryId = body.category_id ? String(body.category_id) : null;
-  if (categoryId && !SNOWFLAKE.test(categoryId)) return { error: 'Invalid category' };
+  if (categoryId && !SNOWFLAKE.test(categoryId)) return { error: 'Category must be a Discord channel ID' };
+  const logChannelId = body.log_channel_id ? String(body.log_channel_id) : null;
+  if (logChannelId && !SNOWFLAKE.test(logChannelId)) return { error: 'Transcript channel must be a Discord channel ID' };
   if (body.style && !STYLES.includes(body.style)) return { error: `Button colour must be one of ${STYLES.join(', ')}` };
   const qs = validateQuestions(body.questions);
   if (qs.error) return { error: qs.error };
@@ -50,7 +54,9 @@ function validateType(body) {
       emoji: emoji || null,
       description: String(body.description || '').trim().slice(0, 100) || null,
       role_ids: JSON.stringify(roleIds),
+      user_ids: JSON.stringify(userIds),
       category_id: categoryId,
+      log_channel_id: logChannelId,
       style: body.style || 'Primary',
       enabled: body.enabled === false ? 0 : 1,
       questions: qs.value,
@@ -98,18 +104,6 @@ function deleteType(id) {
   return ok;
 }
 
-// "Label | short | optional | placeholder" per line  <->  question objects (used by /setup's form editor).
-function questionsToText(list) {
-  return (list || []).map((x) => [x.label, x.style === 'short' ? 'short' : 'long', x.required === false ? 'optional' : 'required', x.placeholder || '']
-    .join(' | ').replace(/ \| $/, '')).join('\n');
-}
-function textToQuestions(text) {
-  return String(text || '').split('\n').map((l) => l.trim()).filter(Boolean).map((line) => {
-    const [label, style = '', req = '', ...rest] = line.split('|').map((s) => s.trim());
-    return { label, style: /^s/i.test(style) ? 'short' : 'paragraph', required: !/^(o|no|false)/i.test(req), placeholder: rest.join(' | ') };
-  });
-}
-
 module.exports = {
-  STYLES, MAX_TYPES, MAX_QUESTIONS, validateType, createType, updateType, moveType, deleteType, questionsToText, textToQuestions,
+  STYLES, MAX_TYPES, MAX_QUESTIONS, validateType, createType, updateType, moveType, deleteType,
 };

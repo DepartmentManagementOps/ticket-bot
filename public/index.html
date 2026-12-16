@@ -203,17 +203,17 @@
           <div class="s-body">
             <section class="block" data-pane="general">
               <div class="block-h"><h2>General</h2></div>
-              <p class="hint">How the bot behaves. Admins can change the same things in Discord with <code>/setup</code>; changes apply straight away and update every posted panel.</p>
+              <p class="hint">How the bot behaves. Changes apply straight away and update every posted panel. In any channel or role field you can pick from the list or paste a Discord ID (Developer Mode → right-click → Copy ID).</p>
               <div id="setup-todo"></div>
               <form id="general-form" class="form sheet">
                 <h3>Staff &amp; channels</h3>
                 <div class="grid2">
-                  <label>Head staff role <select name="staffRoleId" class="field"></select>
+                  <label>Head staff role <input name="staffRoleId" class="field" list="dl-roles" data-pick="role" placeholder="Pick a role or paste its ID — empty = admins only" autocomplete="off">
                     <span class="hint">Sees and handles every ticket type.</span></label>
-                  <label>Default category for ticket channels <select name="categoryId" class="field"></select>
+                  <label>Default category for ticket channels <input name="categoryId" class="field" list="dl-categories" data-pick="category" placeholder="Pick a category or paste its ID" autocomplete="off">
                     <span class="hint">Used when a type has no category of its own.</span></label>
-                  <label>Log channel <select name="logChannelId" class="field"></select>
-                    <span class="hint">Closed-ticket summaries and transcripts.</span></label>
+                  <label>Default transcript channel <input name="logChannelId" class="field" list="dl-channels" data-pick="channel" placeholder="Pick a channel or paste its ID — empty = none" autocomplete="off">
+                    <span class="hint">Closed-ticket summaries and transcripts, for types without their own channel.</span></label>
                   <label>Open tickets per user <input name="maxOpen" type="number" class="field" min="1" max="25" required></label>
                 </div>
                 <h3>Closing</h3>
@@ -246,14 +246,14 @@
 
             <section class="block" data-pane="types" hidden>
               <div class="block-h"><h2>Ticket types <span class="count" id="types-count"></span></h2><button id="new-type" class="btn solid" type="button">New type</button></div>
-              <p class="hint">Each type is a button on the panel with its own form. Only its roles (plus the head staff role, if you set one under General) can see and handle its tickets. Changes update every posted panel.</p>
+              <p class="hint">Each type is an option on your panels, with its own form, team and transcript channel. Only its roles and people (plus the head staff role, if set) can see and handle its tickets. Changes update every posted panel.</p>
               <div id="type-editor-slot"></div>
               <ul id="types" class="ledger"></ul>
             </section>
 
             <section class="block" data-pane="panels" hidden>
               <div class="block-h"><h2>Panels <span class="count" id="panels-count"></span></h2><button id="new-panel" class="btn solid" type="button">New panel</button></div>
-              <p class="hint">A panel is the message people use to open a ticket: its own channel, text, colour and set of ticket types, shown as a dropdown or as buttons. Make as many as you like (e.g. one for support, one for reports). Also in Discord with <code>/setup</code> → Panels.</p>
+              <p class="hint">A panel is the message people use to open a ticket: its own channel, text, colour and set of ticket types, shown as a dropdown or as buttons. Make as many as you like (e.g. one for support, one for reports).</p>
               <div id="panel-editor-slot"></div>
               <ul id="panels" class="ledger"></ul>
             </section>
@@ -267,7 +267,7 @@
 
             <section class="block" data-pane="blacklist" hidden>
               <div class="block-h"><h2>Blacklist <span class="count" id="bl-count"></span></h2></div>
-              <p class="hint">Blocked users can't open tickets. Also in Discord with <code>/setup</code> → Blacklist.</p>
+              <p class="hint">Blocked users can't open tickets.</p>
               <form id="bl-form" class="form sheet inline">
                 <label>Discord user ID <input name="user_id" class="field" inputmode="numeric" pattern="\d{17,20}" required placeholder="123456789012345678"></label>
                 <label>Reason <input name="reason" class="field" maxlength="200" placeholder="Optional"></label>
@@ -299,6 +299,9 @@
       <div class="dlg-actions"><button class="btn" value="cancel" type="submit" formnovalidate>Cancel</button><button class="btn solid" value="ok" type="submit">Save</button></div>
     </form>
   </dialog>
+
+  <!-- Suggestions for channel/role fields (filled from the server) -->
+  <datalist id="dl-roles"></datalist><datalist id="dl-categories"></datalist><datalist id="dl-channels"></datalist>
 
   <div id="tip" class="tip" role="tooltip" hidden></div>
   <div id="toast" class="toast" role="status" hidden></div>

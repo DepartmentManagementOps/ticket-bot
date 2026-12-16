@@ -1,4 +1,4 @@
-// Bot settings that admins change at runtime, from the dashboard (Settings → General) or with /setup in Discord.
+// Bot settings that admins change at runtime on the dashboard (Settings → General).
 // Stored in the database; .env only holds secrets and server/infrastructure values.
 //
 // Upgrading from a version that read these from .env: on first start, any of the old variables that are set are
@@ -124,7 +124,7 @@ function describe() {
     for (const [k, v] of Object.entries(patch)) qSet.run(k, JSON.stringify(v));
     qSet.run('_imported', 'true');
   })();
-  if (Object.keys(patch).length) console.log(`Imported settings from .env: ${Object.keys(patch).join(', ')}. Manage them on the dashboard or with /setup from now on.`);
+  if (Object.keys(patch).length) console.log(`Imported settings from .env: ${Object.keys(patch).join(', ')}. Manage them on the dashboard (Settings) from now on.`);
 })();
 
 module.exports = { DEFS, get, update, reset, describe, coerce };

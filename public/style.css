@@ -552,3 +552,15 @@ input[type=checkbox] { accent-color: var(--sage-ink); width: 15px; height: 15px;
 .dc-emoji img { width: 20px; height: 20px; vertical-align: middle; }
 .dc-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 @media (max-width: 900px) { .panel-edit { grid-template-columns: 1fr; } .panel-preview-wrap { position: static; } }
+
+/* People picker (ticket types) */
+.people { display: grid; gap: 8px; }
+.people .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip-x { border: 0; background: none; color: inherit; cursor: pointer; padding: 0 0 0 4px; font-size: .75em; opacity: .7; }
+.chip-x:hover { opacity: 1; }
+.people-search { position: relative; }
+.people-results { position: absolute; z-index: 5; left: 0; right: 0; top: calc(100% + 4px); max-height: 240px; overflow: auto;
+  background: var(--paper); border: 1px solid var(--rule-2); border-radius: 8px; box-shadow: 0 6px 20px rgb(0 0 0 / .12); }
+.people-results button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border: 0; background: none; text-align: left; cursor: pointer; color: inherit; font: inherit; }
+.people-results button:hover, .people-results button:focus { background: var(--sage-wash, #eef3ea); }
+.people-results img { width: 22px; height: 22px; border-radius: 50%; }

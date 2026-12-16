@@ -150,7 +150,7 @@ async function checkConfig() {
   return ok;
 }
 
-// Settings saved by the bot (dashboard / /setup), read-only. Falls back to old .env values before first start.
+// Settings saved on the dashboard, read-only. Falls back to old .env values before first start.
 function botSettings() {
   const out = { staffRoleId: env.STAFF_ROLE_ID || null, categoryId: env.TICKET_CATEGORY_ID || null, logChannelId: env.LOG_CHANNEL_ID || null, types: 0 };
   const file = env.DB_PATH || 'data/tickets.db';
@@ -212,12 +212,12 @@ async function checkDiscord() {
 
   const roles = guild.body.roles || [];
   const bot = botSettings();
-  if (!bot.staffRoleId) report('warn', 'Head staff role', 'not set — only admins and per-type roles handle tickets', 'Dashboard → Settings → General, or /setup → General');
+  if (!bot.staffRoleId) report('warn', 'Head staff role', 'not set — only admins and per-type roles handle tickets', 'Dashboard → Settings → General');
   else {
     const staff = roles.find((r) => r.id === bot.staffRoleId);
     report(staff ? 'pass' : 'fail', 'Head staff role', staff ? `@${staff.name}` : 'the saved head staff role was deleted', 'Pick another on the dashboard → Settings → General');
   }
-  report(bot.types ? 'pass' : 'warn', 'Ticket types', bot.types ? `${bot.types} set up` : 'none yet', 'Dashboard → Settings → Ticket types, or /setup → Ticket types');
+  report(bot.types ? 'pass' : 'warn', 'Ticket types', bot.types ? `${bot.types} set up` : 'none yet', 'Dashboard → Settings → Ticket types');
 
   const member = await discord(`/guilds/${env.GUILD_ID}/members/${me.body.id}`);
   if (member.status === 200) {

@@ -2,7 +2,7 @@ require('dotenv').config();
 
 // Only secrets and server/infrastructure values live in .env.
 // Everything about how the bot behaves (roles, channels, limits, branding, texts, ticket types) is set on the
-// dashboard (Settings) or with /setup in Discord, and stored in the database — see src/settings.js.
+// dashboard (Settings), and stored in the database — see src/settings.js.
 
 function required(key) {
   const v = process.env[key];

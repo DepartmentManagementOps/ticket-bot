@@ -1,13 +1,12 @@
 const {
   Client, GatewayIntentBits, Partials, Events, ChannelType, PermissionFlagsBits, MessageFlags, ActivityType,
   ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, StringSelectMenuOptionBuilder, UserSelectMenuBuilder, ModalBuilder, TextInputBuilder, TextInputStyle,
-  EmbedBuilder, AttachmentBuilder,
+  EmbedBuilder, AttachmentBuilder, SlashCommandBuilder,
 } = require('discord.js');
 const cfg = require('./config');
 const bus = require('./bus');
 const access = require('./access');
 const settings = require('./settings');
-const setup = require('./setup');
 const panels = require('./panels');
 const { q, addMessage, prep, getTypes, getType, PRIORITIES } = require('./db');
 const { renderTranscript } = require('./transcript');
@@ -101,6 +100,9 @@ function pingRolesFor(type) {
   const staff = S().staffRoleId;
   return staff && g.roles.cache.has(staff) ? [staff] : [];
 }
+// Specific people named on a ticket type (dashboard → Ticket types → People): access + ping, like a role.
+const usersForType = (type) => [...new Set(type?.user_ids || [])];
+
 // Category for new/transferred ticket channels: the type's own, else the default, else none.
 const categoryFor = (type, g = guild()) => [type?.category_id, S().categoryId].find((cid) => cid && g.channels.cache.has(cid)) || null;
 
@@ -217,6 +219,14 @@ function guildMeta() {
   };
 }
 
+// Search server members by name for the dashboard's people pickers.
+async function searchMembers(query) {
+  const g = guild();
+  if (!g || !query) return [];
+  const found = await g.members.search({ query: String(query).slice(0, 32), limit: 10 }).catch(() => null);
+  return found ? [...found.values()].map((m) => ({ id: m.id, name: m.displayName, username: m.user.username, avatar: m.displayAvatarURL({ size: 64 }) })) : [];
+}
+
 // Look up a user for the blacklist form.
 async function lookupUser(userId) {
   const u = await client.users.fetch(userId).catch(() => null);
@@ -224,10 +234,31 @@ async function lookupUser(userId) {
 }
 
 // ---------- Slash command ----------
-// The only command. Everything inside a ticket is done with the ticket's buttons; setup is /setup or the dashboard.
-const commands = [setup.command.toJSON()];
+// Commands for working inside a ticket (same actions as the ticket's buttons). All setup is on the dashboard.
+const priorityChoices = PRIORITIES.map((p) => ({ name: `${PRIORITY_ICON[p]} ${p[0].toUpperCase()}${p.slice(1)}`, value: p }));
+const commands = [
+  new SlashCommandBuilder().setName('add').setDescription('Add someone to this ticket')
+    .addUserOption((o) => o.setName('user').setDescription('Who to add').setRequired(true)),
+  new SlashCommandBuilder().setName('remove').setDescription('Remove someone from this ticket')
+    .addUserOption((o) => o.setName('user').setDescription('Who to remove').setRequired(true)),
+  new SlashCommandBuilder().setName('claim').setDescription('Claim this ticket')
+    .addBooleanOption((o) => o.setName('take_over').setDescription('Take it over if someone else has claimed it')),
+  new SlashCommandBuilder().setName('unclaim').setDescription('Release your claim so someone else can take this ticket'),
+  new SlashCommandBuilder().setName('close').setDescription('Close this ticket')
+    .addStringOption((o) => o.setName('reason').setDescription('Why is it being closed?').setMaxLength(500)),
+  new SlashCommandBuilder().setName('rename').setDescription('Change this ticket\'s subject')
+    .addStringOption((o) => o.setName('subject').setDescription('New subject').setRequired(true).setMaxLength(100)),
+  new SlashCommandBuilder().setName('priority').setDescription('Set this ticket\'s priority')
+    .addStringOption((o) => o.setName('level').setDescription('Priority').setRequired(true).addChoices(...priorityChoices)),
+  new SlashCommandBuilder().setName('transfer').setDescription('Move this ticket to another ticket type (and its team)')
+    .addStringOption((o) => o.setName('type').setDescription('Ticket type').setRequired(true).setAutocomplete(true)),
+  new SlashCommandBuilder().setName('note').setDescription('Add an internal note (only staff see it, on the dashboard)')
+    .addStringOption((o) => o.setName('text').setDescription('Note').setRequired(true).setMaxLength(2000)),
+  new SlashCommandBuilder().setName('snippet').setDescription('Send a saved reply in this ticket')
+    .addStringOption((o) => o.setName('name').setDescription('Saved reply').setRequired(true).setAutocomplete(true)),
+].map((c) => c.toJSON());
 
-// Ticket types or settings changed (dashboard or /setup): re-render posted panels once things settle.
+// Ticket types or settings changed on the dashboard: re-render posted panels once things settle.
 let panelTimer;
 bus.on('config', () => {
   clearTimeout(panelTimer);
@@ -255,7 +286,7 @@ client.once(Events.ClientReady, async (c) => {
   sweepInactive().catch(() => {});
   const n = getTypes().length;
   console.log(`Bot ready as ${c.user.tag} — ${openByChannel.size} open tickets, ${n} ticket types`);
-  if (!n) console.log('No ticket types yet: create them on the dashboard (Settings) or with /setup → Ticket types in Discord.');
+  if (!n) console.log('No ticket types yet: create them on the dashboard → Settings → Ticket types.');
 });
 
 // ---------- Ticket form ----------
@@ -343,6 +374,7 @@ async function createTicket(interaction, type, subject, answers) {
         { id: g.roles.everyone.id, deny: [P.ViewChannel] },
         { id: user.id, allow },
         ...roleIds.map((r) => ({ id: r, allow })),
+        ...usersForType(type).filter((u) => u !== user.id).map((u) => ({ id: u, allow })),
         { id: client.user.id, allow: [...allow, P.ManageChannels] },
       ],
     });
@@ -366,6 +398,7 @@ async function createTicket(interaction, type, subject, answers) {
   addMessage(first);
 
   const pingRoles = pingRolesFor(type);
+  const pingUsers = usersForType(type).filter((u) => u !== user.id);
   const history = q.userHistory.get(g.id, user.id);
   const embed = new EmbedBuilder()
     .setColor(COLOR_OF())
@@ -377,9 +410,9 @@ async function createTicket(interaction, type, subject, answers) {
   else embed.addFields(answers.map((x) => ({ name: x.q.slice(0, 256), value: (x.a || '—').slice(0, 1024) })));
 
   await channel.send({
-    content: [`${user}`, ...pingRoles.map((r) => `<@&${r}>`)].join(' '),
+    content: [`${user}`, ...pingRoles.map((r) => `<@&${r}>`), ...pingUsers.map((u) => `<@${u}>`)].join(' '),
     embeds: [embed], components: ticketControls(id),
-    allowedMentions: { users: [user.id], roles: pingRoles },
+    allowedMentions: { users: [user.id, ...pingUsers], roles: pingRoles },
   });
 
   emit('ticket.created', id, { message: first });
@@ -442,6 +475,10 @@ async function transferTicket(ticketId, staff, typeId) {
     const allow = { ViewChannel: true, SendMessages: true, ReadMessageHistory: true, AttachFiles: true, EmbedLinks: true };
     for (const r of oldRoles) if (!newRoles.includes(r)) await channel.permissionOverwrites.delete(r).catch(() => {});
     for (const r of newRoles) await channel.permissionOverwrites.edit(r, allow).catch(() => {});
+    const oldUsers = usersForType(getType(t.type_id)).filter((u) => u !== t.user_id);
+    const newUsers = usersForType(type).filter((u) => u !== t.user_id);
+    for (const u of oldUsers) if (!newUsers.includes(u)) await channel.permissionOverwrites.delete(u).catch(() => {});
+    for (const u of newUsers) await channel.permissionOverwrites.edit(u, allow).catch(() => {});
     const parentId = categoryFor(type, g);
     await channel.edit({ name: channelName(type, t.id), ...(parentId && parentId !== channel.parentId ? { parent: parentId, lockPermissions: false } : {}) }).catch(() => {});
   }
@@ -453,10 +490,11 @@ async function transferTicket(ticketId, staff, typeId) {
   emit('ticket.updated', ticketId, { prevTypeId: t.type_id });
   if (channel) {
     const ping = pingRolesFor(type);
+    const pingUsers = usersForType(type).filter((u) => u !== t.user_id);
     channel.send({
-      content: ping.map((r) => `<@&${r}>`).join(' '),
+      content: [...ping.map((r) => `<@&${r}>`), ...pingUsers.map((u) => `<@${u}>`)].join(' ') || undefined,
       ...notice(`🔀 **${staff.name}** moved this ticket to **${type.emoji ? `${type.emoji} ` : ''}${type.name}**.`),
-      allowedMentions: { roles: ping },
+      allowedMentions: { roles: ping, users: pingUsers },
     }).catch(() => {});
   }
   return true;
@@ -489,7 +527,9 @@ async function closeTicket(ticketId, closer, reason = null) {
     .setDescription(`[View transcript](${transcriptUrl(ticketId)})`)
     .setTimestamp();
 
-  const { closeDelaySeconds: delay, logChannelId, ratings, dmOnClose } = S();
+  const { closeDelaySeconds: delay, ratings, dmOnClose } = S();
+  // Transcripts go to the ticket type's own channel if it has one, else the default log channel.
+  const logChannelId = getType(t.type_id)?.log_channel_id || S().logChannelId;
   const channel = await channelOf(t);
   if (channel) {
     if (delay) await channel.send(notice(`🔒 Closing this ticket in ${delay} second${delay === 1 ? '' : 's'}…`, RED)).catch(() => {});
@@ -573,7 +613,7 @@ async function sweepInactive() {
   }
 }
 
-// ---------- Stats (for /setup → Stats) ----------
+// ---------- Stats ----------
 function weekStats() {
   const since = Date.now() - 7 * 864e5;
   return prep(`
@@ -609,7 +649,74 @@ async function sendSnippet(channel, ticketId, me, snippet) {
   emit('message.created', ticketId, { message: r });
 }
 
-const setupCtx = { guild, brandName, color: COLOR_OF, postPanel, updatePanel, deletePanel, listPanels, buildPanel, weekStats, fmtDur, lookupUser };
+// Add or remove people from a ticket channel. Returns a short result line.
+async function changePeople(channel, ticket, me, list, adding) {
+  const users = list.filter((u) => u.id !== client.user?.id && (adding || u.id !== ticket.userId));
+  if (!users.length) return adding ? 'Nobody to add.' : 'The opener can\'t be removed from their own ticket.';
+  for (const u of users) {
+    if (adding) await channel.permissionOverwrites.edit(u.id, { ViewChannel: true, SendMessages: true, ReadMessageHistory: true, AttachFiles: true });
+    else await channel.permissionOverwrites.delete(u.id).catch(() => {});
+    logSystem(ticket.id, `${me.name} ${adding ? 'added' : 'removed'} ${displayName(u)}`);
+  }
+  const mentions = users.map((u) => `<@${u.id}>`).join(' ');
+  channel.send({ ...notice(`👥 **${me.name}** ${adding ? 'added' : 'removed'} ${mentions}.`), allowedMentions: { users: adding ? users.map((u) => u.id) : [] } }).catch(() => {});
+  return `${adding ? 'Added' : 'Removed'} ${mentions}.`;
+}
+
+// Slash commands: same actions as the ticket buttons.
+async function handleCommand(i, ticket, me, eph) {
+  if (!ticket) return eph('Use this inside an open ticket channel.');
+  const o = i.options;
+  if (i.commandName === 'close') {
+    if (!canHandle(i.member, ticket) && i.user.id !== ticket.userId) return eph('Only staff for this ticket type (or the person who opened it) can close it.');
+    await eph('Closing…');
+    return closeTicket(ticket.id, me, o.getString('reason'));
+  }
+  if (!canHandle(i.member, ticket)) return eph('Only staff for this ticket type can do that.');
+  const t = q.getTicket.get(ticket.id);
+  switch (i.commandName) {
+    case 'claim':
+      if (t.claimed_by === me.id) return eph('You already have this ticket. Use `/unclaim` to release it.');
+      if (t.claimed_by && !o.getBoolean('take_over')) return eph(`Claimed by **${t.claimed_by_name}**. Use \`/claim take_over:True\` to take it over.`);
+      await claimTicket(ticket.id, me, { force: true });
+      return eph(t.claimed_by ? `✋ You took over from ${t.claimed_by_name}.` : '🙋 Claimed.');
+    case 'unclaim':
+      if (!t.claimed_by) return eph('This ticket isn\'t claimed.');
+      await unclaimTicket(ticket.id, me);
+      return eph(`↩️ Released${t.claimed_by !== me.id ? ` (was ${t.claimed_by_name})` : ''}. Anyone on the team can pick it up.`);
+    case 'add':
+    case 'remove':
+      return eph(await changePeople(i.channel, ticket, me, [o.getUser('user', true)], i.commandName === 'add'));
+    case 'rename': {
+      const subject = o.getString('subject', true).trim();
+      await renameTicket(ticket.id, me, subject);
+      return eph(`✏️ Renamed to “${subject}”.`);
+    }
+    case 'priority': {
+      const level = o.getString('level', true);
+      await setPriority(ticket.id, me, level);
+      return eph(`Priority set to ${PRIORITY_ICON[level]} ${level}.`);
+    }
+    case 'transfer': {
+      const raw = o.getString('type', true);
+      const type = getType(raw) || getTypes().find((x) => x.name.toLowerCase() === raw.toLowerCase());
+      if (!type) return eph('Unknown ticket type — pick one from the list.');
+      await i.deferReply({ flags: MessageFlags.Ephemeral });
+      return i.editReply((await transferTicket(ticket.id, me, type.id)) ? `🔀 Moved to ${type.name}.` : 'Could not transfer.');
+    }
+    case 'note':
+      addNote(ticket.id, me, o.getString('text', true));
+      return eph('📝 Note saved. Staff can see it on the dashboard.');
+    case 'snippet': {
+      const raw = o.getString('name', true);
+      const sn = q.getSnippet.get(Number(raw)) || q.snippetByName.get(raw);
+      if (!sn) return eph('No saved reply with that name.');
+      await sendSnippet(i.channel, ticket.id, me, sn);
+      return eph(`💬 Sent “${sn.name}”.`);
+    }
+  }
+  return undefined;
+}
 
 client.on(Events.InteractionCreate, async (i) => {
   try {
@@ -621,9 +728,15 @@ client.on(Events.InteractionCreate, async (i) => {
     const notTicket = () => eph('This is not an open ticket channel.');
     const staffOnly = () => eph('Only staff for this ticket type can do that.');
 
-    // /setup and everything in its control panel
-    if (i.isChatInputCommand()) return i.commandName === 'setup' ? setup.open(i, setupCtx) : undefined;
-    if (i.customId?.startsWith('setup:')) return setup.route(i, setupCtx);
+    // Autocomplete for /transfer and /snippet
+    if (i.isAutocomplete()) {
+      const focused = String(i.options.getFocused() || '').toLowerCase();
+      const list = i.commandName === 'transfer'
+        ? getTypes().filter((x) => x.name.toLowerCase().includes(focused)).map((x) => ({ name: `${x.emoji && !x.emoji.startsWith('<') ? `${x.emoji} ` : ''}${x.name}`.slice(0, 100), value: String(x.id) }))
+        : q.listSnippets.all().filter((x) => x.name.toLowerCase().includes(focused)).map((x) => ({ name: x.name.slice(0, 100), value: String(x.id) }));
+      return i.respond(list.slice(0, 25)).catch(() => {});
+    }
+    if (i.isChatInputCommand()) return handleCommand(i, ticket, me, eph);
     if (!i.customId?.startsWith('ticket:')) return undefined;
     const id = i.customId;
 
@@ -737,19 +850,8 @@ client.on(Events.InteractionCreate, async (i) => {
         return done(`💬 Sent “${sn.name}”.`);
       }
       case 'ticket:set:add':
-      case 'ticket:set:remove': {
-        const adding = id === 'ticket:set:add';
-        const users = [...i.users.values()].filter((u) => u.id !== client.user?.id && (adding || u.id !== ticket.userId));
-        for (const u of users) {
-          if (adding) await i.channel.permissionOverwrites.edit(u.id, { ViewChannel: true, SendMessages: true, ReadMessageHistory: true, AttachFiles: true });
-          else await i.channel.permissionOverwrites.delete(u.id).catch(() => {});
-          logSystem(ticket.id, `${me.name} ${adding ? 'added' : 'removed'} ${displayName(u)}`);
-        }
-        if (!users.length) return done(adding ? 'Nobody to add.' : 'The opener can\'t be removed from their own ticket.');
-        const mentions = users.map((u) => `<@${u.id}>`).join(' ');
-        i.channel.send({ ...notice(`👥 **${me.name}** ${adding ? 'added' : 'removed'} ${mentions}.`), allowedMentions: { users: adding ? users.map((u) => u.id) : [] } }).catch(() => {});
-        return done(`${adding ? 'Added' : 'Removed'} ${mentions}.`);
-      }
+      case 'ticket:set:remove':
+        return done(await changePeople(i.channel, ticket, me, [...i.users.values()], id === 'ticket:set:add'));
 
       case 'ticket:m:rename': {
         const subject = i.fields.getTextInputValue('text').trim();
@@ -827,5 +929,5 @@ module.exports = {
   isReady: () => client.isReady(),
   openByChannel, ticketControls, brandName, getAccess, claimTicket, unclaimTicket, closeTicket, sendFromWeb, addNote,
   setPriority, renameTicket, transferTicket, lookupUser,
-  guildMeta, postPanel, updatePanel, deletePanel, refreshPanels, listPanels, buildPanel,
+  searchMembers, guildMeta, postPanel, updatePanel, deletePanel, refreshPanels, listPanels, buildPanel,
 };

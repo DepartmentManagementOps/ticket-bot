@@ -1,26 +1,28 @@
 // Who can handle which tickets.
 //
 // - Admin: has Manage Server. Can edit ticket types and panels, and sees every ticket.
-// - Head staff: has the head staff role (Settings → General, or /setup → General). Sees and handles every ticket.
-// - Type staff: has one of a ticket type's roles. Sees and handles tickets of that type only.
+// - Head staff: has the head staff role (dashboard → Settings → General). Sees and handles every ticket.
+// - Type staff: has one of a ticket type's roles, or is one of its named people. Handles tickets of that type only.
 // - Everyone else: sees only their own tickets (read-only transcripts on the dashboard).
 const settings = require('./settings');
 const { getTypes, getType } = require('./db');
 
-const NONE = Object.freeze({ admin: false, all: false, roleIds: [] });
+const NONE = Object.freeze({ admin: false, all: false, roleIds: [], userId: null });
 
 function fromMember(member, manageGuildFlag) {
   if (!member) return NONE;
   const admin = member.permissions.has(manageGuildFlag);
   const roleIds = [...member.roles.cache.keys()];
   const staffRoleId = settings.get().staffRoleId;
-  return { admin, all: admin || (!!staffRoleId && roleIds.includes(staffRoleId)), roleIds };
+  return { admin, all: admin || (!!staffRoleId && roleIds.includes(staffRoleId)), roleIds, userId: member.id };
 }
+
+const handles = (access, type) => type.role_ids.some((r) => access.roleIds.includes(r)) || (!!access.userId && type.user_ids.includes(access.userId));
 
 // Ticket type ids this access may handle, or null meaning "all".
 function typeIds(access) {
   if (access.all) return null;
-  return getTypes().filter((t) => t.role_ids.some((r) => access.roleIds.includes(r))).map((t) => t.id);
+  return getTypes().filter((t) => handles(access, t)).map((t) => t.id);
 }
 
 const isStaff = (access) => access.all || typeIds(access).length > 0;
@@ -28,7 +30,7 @@ const isStaff = (access) => access.all || typeIds(access).length > 0;
 function canHandle(access, ticket) {
   if (access.all) return true;
   const type = getType(ticket.type_id);
-  return !!type && type.role_ids.some((r) => access.roleIds.includes(r));
+  return !!type && handles(access, type);
 }
 
 module.exports = { NONE, fromMember, typeIds, isStaff, canHandle };

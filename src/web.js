@@ -371,7 +371,7 @@ module.exports = function startWeb(bot) {
   app.delete('/api/admin/blacklist/:userId', csrf, auth, admin, (req, res) => { q.removeBlacklist.run(String(req.params.userId)); res.json({ ok: true }); });
 
   // ---------- Admin: general settings ----------
-  // Same settings as /setup in Discord. Panels re-render on their own after a change.
+  // Panels re-render on their own after a change.
   app.get('/api/admin/settings', auth, admin, (req, res) => res.json({ values: settings.get(), fields: settings.describe(), brandName: bot.brandName() }));
 
   app.put('/api/admin/settings', csrf, auth, admin, (req, res) => {
@@ -383,6 +383,17 @@ module.exports = function startWeb(bot) {
 
   // ---------- Admin: ticket types & panels ----------
   app.get('/api/admin/meta', auth, admin, (req, res) => res.json(bot.guildMeta()));
+
+  // People pickers: search server members by name, or resolve pasted user IDs.
+  app.get('/api/admin/members', auth, admin, wrap(async (req, res) => {
+    const q = String(req.query.q || '').trim();
+    if (SNOWFLAKE.test(q)) { const u = await bot.lookupUser(q); return res.json({ members: u ? [u] : [] }); }
+    res.json({ members: q.length >= 2 ? await bot.searchMembers(q) : [] });
+  }));
+  app.get('/api/admin/users', auth, admin, wrap(async (req, res) => {
+    const ids = String(req.query.ids || '').split(',').filter((x) => SNOWFLAKE.test(x)).slice(0, 25);
+    res.json({ users: await Promise.all(ids.map(async (id) => (await bot.lookupUser(id)) || { id, name: null })) });
+  }));
 
   app.get('/api/admin/types', auth, admin, (req, res) => {
     const counts = Object.fromEntries(db.prepare(`SELECT type_id, COUNT(*) AS n FROM tickets WHERE status = 'open' GROUP BY type_id`).all().map((r) => [r.type_id, r.n]));

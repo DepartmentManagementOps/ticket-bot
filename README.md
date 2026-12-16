@@ -2,29 +2,31 @@
 
 A Discord ticket bot with a fast web dashboard where staff can see, reply to, claim and close tickets in real time.
 
-**Nothing hard-coded: set everything up from the dashboard or from Discord**
+**Nothing hard-coded: set everything up on the web dashboard**
 - `.env` holds only secrets and server values (token, client ID/secret, server ID, port, URL, session secret)
-- Everything else — head staff role, default category, log channel, open-ticket limit, closing behaviour, inactivity auto-close, brand name, embed colour, panel text, the welcome line and the default form question — lives in the database and can be changed live on the dashboard (**Settings → General**) or with **`/setup`** in Discord. Both stay in sync and posted panels update by themselves
+- Everything else — head staff role, default category, log channel, open-ticket limit, closing behaviour, inactivity auto-close, brand name, embed colour, panel text, the welcome line and the default form question — lives in the database and can be changed live on the dashboard (**Settings → General**). Posted panels update by themselves
 - There are no built-in ticket types: you create your own
+- Every role, category and channel field takes either a pick from the list or a **pasted ID** (Developer Mode → right-click → *Copy ID*)
 
 **Panels**
 - As many panels as you like, each in its own channel with its own title, text (Discord formatting and new lines), side colour, footer and **its own set of ticket types** — e.g. a *Support* panel (Miscellaneous Support, Command Audience) and a *Reports* panel (Lower / Middle / Upper / Executive Management)
 - Each panel is a **dropdown menu** (type name, emoji and description per option, custom placeholder) or **buttons**
-- Build them on the dashboard (**Settings → Panels**, with a live preview) or with `/setup` → **Panels** in Discord. Editing a panel, or any of its ticket types, updates the message in place
+- Build them on the dashboard (**Settings → Panels**, with a live preview). Editing a panel, or any of its ticket types, updates the message in place
 
 **Ticket types**
-- Create up to 25 types from **Settings** on the dashboard or with `/setup` → **Ticket types**, e.g. *General Support*, *Rank Appeals*, *Event Hosting*
-- Each type has: name, emoji, short description, button colour, its own **handling roles**, optional **category**, and its own **form** (up to 4 questions after the subject, short or long, required or optional)
+- Create up to 25 types on the dashboard (**Settings → Ticket types**), e.g. *General Support*, *Rank Appeals*, *Event Hosting*
+- Each type has: name, emoji, short description, button colour, its own **handling roles**, specific **people** (user IDs — added to every ticket of that type, pinged, and able to handle it like staff), optional **category**, optional **transcript channel** (falls back to the default one), and its own **form** (up to 4 questions after the subject, short or long, required or optional)
 - Editing, reordering, disabling or deleting a type updates every posted panel instantly
 
 **Bot**
 - A user picks a type from a panel (dropdown or button) and fills its form → private channel like `rank-appeals-0007` is created, and that type's team is pinged
-- **Everything in a ticket is a button** on its first message — no commands to remember:
+- **Ticket buttons** on its first message:
   - **Claim / Release** (click again to release; if someone else has it you get a *Take over* button), **Close** (optional reason), **Saved reply**, **Dashboard**
   - **Priority**, **Rename**, **Transfer** (moves it to another type's team: swaps access, renames, moves category, pings the new roles), **People** (add or remove users), **Note** (internal, dashboard only)
-- The only slash command is **`/setup`** (Manage Server): a private control panel for everything else
+- **Slash commands** inside a ticket (staff for that type; `/close` also works for the opener): `/add`, `/remove`, `/claim` (`take_over` to take someone else's), `/unclaim`, `/close`, `/rename`, `/priority`, `/transfer`, `/note`, `/snippet`
+- There is no setup command — all setup is on the dashboard
 - Every message is saved, and **edits and deletes are mirrored** into the transcript (deleted messages are kept, struck through)
-- On close: summary + a **self-contained HTML transcript file** go to your log channel (so the record survives without the dashboard), and the opener gets a DM with **1–5 star rating** buttons
+- On close: summary + a **self-contained HTML transcript file** go to the type's transcript channel, or the default one (so the record survives without the dashboard), and the opener gets a DM with **1–5 star rating** buttons
 - Optional **inactivity auto-close**: warns after a set number of quiet hours, then closes after a grace period unless someone replies
 - Tracks **first response time**, claim time and who closed each ticket, for analytics
 - Bot status shows how many tickets are open
@@ -61,7 +63,7 @@ A Discord ticket bot with a fast web dashboard where staff can see, reply to, cl
    Make sure the bot's role sits **above** your staff role in Server Settings → Roles.
 
 ### 2. Get your server ID
-Turn on Developer Mode (User Settings → Advanced), then right-click your server → *Copy ID* (`GUILD_ID`). Roles and channels are picked later on the dashboard or with `/setup`, so no other IDs are needed.
+Turn on Developer Mode (User Settings → Advanced), then right-click your server → *Copy ID* (`GUILD_ID`). Roles, channels and people are set later on the dashboard (pick from a list or paste an ID).
 
 ### 3. Configure & run
 Requires Node.js 18.17+ (20 or 22 recommended).
@@ -70,20 +72,17 @@ cp .env.example .env     # fill in the values
 npm install
 npm start
 ```
-Then set the bot up — either way works, and you can mix them:
+Then open http://localhost:3000, sign in with an account that has **Manage Server**, and go to **⚙️ Settings**:
+- **General** — head staff role, default category, default transcript channel, limits, closing, branding and messages
+- **Ticket types** — create your types: roles, people (search by name or paste a user ID), category, transcript channel, button colour and form questions
+- **Panels** — pick a channel, the ticket types and dropdown-or-buttons, write the text, check the live preview, then post. Edit or delete posted panels in place
+- **Saved replies** and **Blacklist**
 
-**On the dashboard:** open http://localhost:3000, sign in, go to **⚙️ Settings**. *General* holds roles, channels, limits, branding and messages; *Ticket types* is where you create your types; *Panels* posts the panel. A "Still to do" box lists what's missing.
-
-**In Discord:** run **`/setup`** (needs Manage Server). It opens a private control panel with buttons:
-- **⚙️ General** — pick the head staff role, default category and log channel from menus; buttons for limits & closing, branding, messages, and rating / close-DM toggles
-- **🎫 Ticket types** — create a type (name, emoji, description), then pick its roles, category and button colour from menus; edit its form questions (one per line: `Question | short or long | required or optional | hint`); enable/disable, reorder, delete
-- **📋 Panels** — the panel builder: pick a channel, the ticket types and dropdown-or-buttons, click *Edit text* for the title, text, colour, footer and placeholder, check the live preview, then *Post panel*. Pick an existing panel to change it in place or delete it
-- **🚫 Blacklist** — block a user (with an optional reason) or unblock
-- **📊 Stats** — the last 7 days at a glance
+A "Still to do" box lists what's missing.
 
 If the bot can't reach Discord (bad token, Message Content intent off, network), the dashboard stays up and shows why at the top of the page, and the bot retries every minute.
 
-Upgrading? Just replace the files and restart — the database is migrated automatically, settings that used to be in `.env` are imported once (after that, change them on the dashboard or with `/setup`), and old panels keep working until you post a new one.
+Upgrading? Just replace the files and restart — the database is migrated automatically, settings that used to be in `.env` are imported once (after that, change them on the dashboard), and old panels keep working until you post a new one.
 
 ---
 
@@ -91,11 +90,11 @@ Upgrading? Just replace the files and restart — the database is migrated autom
 | Who | How they're identified | Can |
 |---|---|---|
 | Admin | **Manage Server** permission | Everything, plus Settings (ticket types, panels, saved replies, blacklist) |
-| Head staff | The head staff role (Settings → General or `/setup` → General; optional) | See and handle **every** ticket type |
-| Type staff | Has a role assigned to a ticket type | See, reply, claim and close tickets **of that type only** — in Discord and on the dashboard |
+| Head staff | The head staff role (Settings → General; optional) | See and handle **every** ticket type |
+| Type staff | Has a role assigned to a ticket type, or is one of its named people | See, reply, claim and close tickets **of that type only** — in Discord and on the dashboard |
 | Users | Everyone else | Open tickets; read their own transcripts on the dashboard |
 
-If you delete a type, its open tickets stay open and head staff can still handle them. The open-ticket limit counts across all types. A type with no roles, when no head staff role is set, is handled by admins only.
+If you delete a type, its open tickets stay open and head staff can still handle them. The open-ticket limit counts across all types. A type with no roles or people, when no head staff role is set, is handled by admins only.
 
 ## Check your server first
 Run this on the server, in the project folder, after `npm ci`:
@@ -141,10 +140,9 @@ src/index.js   starts bot + web server
 src/bot.js     discord.js bot: panel, modal, channels, commands, message logging
 src/web.js     Express: Discord OAuth, JSON API, SSE live stream, static files
 src/db.js      SQLite schema, migrations, prepared queries
-src/settings.js  bot settings stored in the database (dashboard + /setup)
-src/types.js   ticket type rules, shared by the dashboard and /setup
-src/panels.js  panel rules (look, style, which types), shared by the dashboard and /setup
-src/setup.js   the /setup control panel
+src/settings.js  bot settings stored in the database (edited on the dashboard)
+src/types.js   ticket type rules, used by the dashboard API
+src/panels.js  panel rules (look, style, which types)
 src/access.js  who can see/handle which ticket types
 src/transcript.js  standalone HTML transcripts (log channel + download)
 src/bus.js     in-process event bus (bot → browsers)
@@ -156,5 +154,5 @@ public/assets/ fonts (Schola, Instrument Sans, Plex Mono — licences included) 
 - Discord attachment links in old transcripts expire after a while (Discord signs CDN URLs). Text is kept forever.
 - The bot is built for one server (`GUILD_ID`). Slash commands are registered to that server on start, so they show up instantly.
 - Message edits and deletes are mirrored while the ticket is open. A deleted message stays in the transcript, struck through.
-- To use your own logo, replace `public/assets/img/seal.png` (and `touch-icon.png`); set the brand name and embed colour in Settings → General or with `/setup` → General → Branding.
+- To use your own logo, replace `public/assets/img/seal.png` (and `touch-icon.png`); set the brand name and embed colour in Settings → General.
 - Health check: `GET /healthz` returns `{ ok, discord }`.
