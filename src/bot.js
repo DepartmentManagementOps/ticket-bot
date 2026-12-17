@@ -268,7 +268,7 @@ const commands = [
     .addStringOption((o) => o.setName('type').setDescription('Ticket type').setRequired(true).setAutocomplete(true)),
   new SlashCommandBuilder().setName('note').setDescription('Add an internal note (only staff see it, on the dashboard)')
     .addStringOption((o) => o.setName('text').setDescription('Note').setRequired(true).setMaxLength(2000)),
-  new SlashCommandBuilder().setName('snippet').setDescription('Send a saved reply in this ticket')
+  new SlashCommandBuilder().setName('snippet').setDescription('Show a saved reply only to you, to copy and send yourself')
     .addStringOption((o) => o.setName('name').setDescription('Saved reply').setRequired(true).setAutocomplete(true)),
 ].map((c) => c.toJSON());
 
@@ -349,7 +349,6 @@ function ticketControls(id) {
     row(
       btn('ticket:claim', 'Claim / Release', '🙋', ButtonStyle.Primary),
       btn('ticket:close', 'Close', '🔒', ButtonStyle.Danger),
-      btn('ticket:act:snippet', 'Saved reply', '💬'),
       new ButtonBuilder().setLabel('Dashboard').setStyle(ButtonStyle.Link).setURL(transcriptUrl(id)),
     ),
     row(
@@ -612,14 +611,17 @@ function markFirstResponse(ticketId, authorId, at) {
   if (t && !t.first_response_at && authorId !== t.user_id) q.setFirstResponse.run(at, ticketId);
 }
 
+// A staff reply from the website, posted as plain text like a person's message, with a small line under it saying
+// who wrote it (it's a real person, not the bot). via: where it was written ("HQ" or "the dashboard").
 // files: [{ name, data: Buffer }] sent with the reply (HQ: up to 4, 8 MB together).
-async function sendFromWeb(ticketId, staff, content, files = []) {
+const REPLY_MAX = 1900;   // Discord's 2000, less the line under it
+const replyLine = (staff, via) => `-# ${String(staff.name).replace(/[*_~`|>#\\[\]]/g, '')} · staff, replying from ${via}`;
+async function sendFromWeb(ticketId, staff, content, files = [], via = 'the website') {
   const t = q.getTicket.get(ticketId);
   if (!t || t.status !== 'open') throw new Error('Ticket is not open');
   const channel = await client.channels.fetch(t.channel_id);
-  const text = content || (files.length === 1 ? `Sent ${files[0].name}` : `Sent ${files.length} files`);
   const msg = await channel.send({
-    embeds: [new EmbedBuilder().setColor(COLOR_OF()).setAuthor({ name: staff.name, iconURL: staff.avatar || undefined }).setDescription(text.slice(0, 4096))],
+    content: `${content ? `${content.slice(0, REPLY_MAX)}\n` : ''}${replyLine(staff, via)}`,
     files: files.map((f) => new AttachmentBuilder(f.data, { name: f.name })),
     allowedMentions: { parse: [] },
   });
@@ -833,14 +835,9 @@ const textModal = (id, title, label, { value = '', max = 2000, style = TextInput
 // Saved reply placeholders: {user} opener, {staff} sender, {ticket} ticket number.
 const fillSnippet = (text, t, me) => text.replace(/\{user\}/g, t.user_name || 'there').replace(/\{staff\}/g, me.name).replace(/\{ticket\}/g, `#${t.id}`);
 
-async function sendSnippet(channel, ticketId, me, snippet) {
-  const content = fillSnippet(snippet.content, q.getTicket.get(ticketId), me);
-  const msg = await channel.send({ embeds: [new EmbedBuilder().setColor(COLOR_OF()).setAuthor({ name: me.name, iconURL: me.avatar || undefined }).setDescription(content.slice(0, 4096))], allowedMentions: { parse: [] } });
-  const r = { id: msg.id, ticket_id: ticketId, author_id: me.id, author_name: me.name, author_avatar: me.avatar, content, attachments: '[]', is_staff: 1, via_web: 0, created_at: msg.createdTimestamp };
-  addMessage(r);
-  markFirstResponse(ticketId, me.id, r.created_at);
-  emit('message.created', ticketId, { message: r });
-}
+// Saved replies are never posted by the bot: staff get the filled-in text shown only to them, to copy, adjust and
+// send as their own message.
+const snippetText = (ticketId, me, snippet) => fillSnippet(snippet.content, q.getTicket.get(ticketId), me).slice(0, 2000);
 
 // Add or remove people from a ticket channel. Returns a short result line.
 async function changePeople(channel, ticket, me, list, adding) {
@@ -904,8 +901,7 @@ async function handleCommand(i, ticket, me, eph) {
       const raw = o.getString('name', true);
       const sn = q.getSnippet.get(Number(raw)) || q.snippetByName.get(raw);
       if (!sn) return eph('No saved reply with that name.');
-      await sendSnippet(i.channel, ticket.id, me, sn);
-      return eph(`💬 Sent “${sn.name}”.`);
+      return eph(snippetText(ticket.id, me, sn));
     }
   }
   return undefined;
@@ -1021,7 +1017,7 @@ client.on(Events.InteractionCreate, async (i) => {
       case 'ticket:act:snippet': {
         const list = q.listSnippets.all();
         if (!list.length) return eph('No saved replies yet. Add them on the dashboard → Settings → Saved replies.');
-        return ephWith(list.length > 25 ? 'Pick a saved reply (first 25 shown — the dashboard has them all):' : 'Pick a saved reply to send:',
+        return ephWith(list.length > 25 ? 'Pick a saved reply (first 25 shown). Only you will see it, to copy and send yourself:' : 'Pick a saved reply. Only you will see it, to copy and send yourself:',
           row(new StringSelectMenuBuilder().setCustomId('ticket:set:snippet').setPlaceholder('Saved reply').addOptions(list.slice(0, 25).map((x) => ({
             label: x.name.slice(0, 100), value: String(x.id), description: x.content.replace(/\s+/g, ' ').slice(0, 100),
           })))));
@@ -1039,8 +1035,7 @@ client.on(Events.InteractionCreate, async (i) => {
       case 'ticket:set:snippet': {
         const sn = q.getSnippet.get(Number(i.values[0]));
         if (!sn) return done('That saved reply no longer exists.');
-        await sendSnippet(i.channel, ticket.id, me, sn);
-        return done(`💬 Sent “${sn.name}”.`);
+        return done(snippetText(ticket.id, me, sn));
       }
       case 'ticket:set:add':
       case 'ticket:set:remove':
@@ -1122,7 +1117,7 @@ const health = () => ({
 });
 
 module.exports = {
-  client, health, remindUnanswered, channelName,
+  client, health, remindUnanswered, channelName, REPLY_MAX,
   status: { error: null }, // last Discord login error, shown on the dashboard
   start: () => client.login(cfg.token),
   isReady: () => client.isReady(),

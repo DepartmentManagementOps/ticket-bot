@@ -332,13 +332,14 @@ module.exports = function startWeb(bot) {
     const content = String(req.body?.content || '').trim();
     const files = readFiles(req.body?.files);
     if (typeof files === 'string') return res.status(400).json({ error: files });
-    if (content.length > 2000 || (!content && !files.length)) return res.status(400).json({ error: 'Message must be 1–2000 characters' });
+    const max = req.body?.note ? 2000 : bot.REPLY_MAX || 2000;   // a reply keeps room for the "replying from" line
+    if (content.length > max || (!content && !files.length)) return res.status(400).json({ error: `Message must be 1–${max} characters` });
     if (req.body?.note) {
       if (files.length) return res.status(400).json({ error: 'Notes can’t carry files' });
       return res.json({ message: parseAtt(bot.addNote(req.ticket.id, req.user, content)) });
     }
     try {
-      const msg = await bot.sendFromWeb(req.ticket.id, req.user, content, files);
+      const msg = await bot.sendFromWeb(req.ticket.id, req.user, content, files, req.hq ? 'HQ' : 'the dashboard');
       res.json({ message: parseAtt(msg) });
     } catch (err) {
       res.status(502).json({ error: `Discord error: ${err.message}` });

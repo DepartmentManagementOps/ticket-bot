@@ -98,8 +98,15 @@ test('web replies carry files', async () => {
   const { id } = openTicket();
   const row = await bot.sendFromWeb(id, STAFF, '', [{ name: 'shot.png', data: Buffer.from('png') }]);
   assert.equal(sent.at(-1).files[0].name, 'shot.png');
-  assert.match(sent.at(-1).embeds[0].data.description, /Sent shot\.png/);
+  assert.equal(sent.at(-1).content, '-# Person · staff, replying from the website', 'a file alone: just the line saying who sent it');
+  assert.equal(sent.at(-1).embeds, undefined, 'plain text, not a card');
   assert.deepEqual(JSON.parse(row.attachments).map((a) => a.name), ['shot.png']);
+});
+
+test('web replies are plain text with who wrote them under it', async () => {
+  const { id } = openTicket();
+  await bot.sendFromWeb(id, { id: ID.person, name: 'Pen*tagon', avatar: '' }, 'Hello there', [], 'HQ');
+  assert.equal(sent.at(-1).content, 'Hello there\n-# Pentagon · staff, replying from HQ');
 });
 
 test('tags on a ticket are logged as a system line', async () => {

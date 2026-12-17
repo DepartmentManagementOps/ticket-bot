@@ -687,7 +687,7 @@ const input = $('#input');
 const autosize = () => {
   input.style.height = 'auto';
   input.style.height = `${Math.min(input.scrollHeight, 220)}px`;
-  $('#count').textContent = input.value.length > 1500 ? `${input.value.length} / 2000` : '';
+  $('#count').textContent = input.value.length > 1500 ? `${input.value.length} / 1900` : '';
 };
 function saveDraft() {
   if (!state.current) return;

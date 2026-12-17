@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.5.0
+
+### Changed
+- **Replies from the website read like a person's**: posted as plain text, with a small line under them (`-# name · staff, replying from HQ`) instead of a coloured card. Replies are up to 1900 characters, to leave room for that line.
+- **Saved replies are never posted by the bot**: `/snippet` and the saved reply picker show the filled-in text only to the staff member, to copy, adjust and send as their own message. The **Saved reply** button is gone from the ticket's buttons (older tickets' buttons still work the same way).
+
 ## 2.4.0
 
 ### Added

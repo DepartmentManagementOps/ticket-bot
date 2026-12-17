@@ -21,9 +21,9 @@ A Discord ticket bot with a fast web dashboard where staff can see, reply to, cl
 **Bot**
 - A user picks a type from a panel (dropdown or button) and fills its form → private channel like `rank-appeals-0007` is created, and that type's team is pinged
 - **Ticket buttons** on its first message:
-  - **Claim / Release** (click again to release; if someone else has it you get a *Take over* button), **Close** (optional reason), **Saved reply**, **Dashboard**
+  - **Claim / Release** (click again to release; if someone else has it you get a *Take over* button), **Close** (optional reason), **Dashboard**
   - **Priority**, **Rename**, **Transfer** (moves it to another type's team: swaps access, renames, moves category, pings the new roles), **People** (add or remove users), **Note** (internal, dashboard only)
-- **Slash commands** inside a ticket (staff for that type; `/close` also works for the opener): `/add`, `/remove`, `/claim` (`take_over` to take someone else's), `/unclaim`, `/close`, `/rename`, `/priority`, `/transfer`, `/note`, `/snippet`
+- **Slash commands** inside a ticket (staff for that type; `/close` also works for the opener): `/add`, `/remove`, `/claim` (`take_over` to take someone else's), `/unclaim`, `/close`, `/rename`, `/priority`, `/transfer`, `/note`, `/snippet` (shows a saved reply only to you, to copy and send yourself)
 - There is no setup command — all setup is on the dashboard
 - Every message is saved, and **edits and deletes are mirrored** into the transcript (deleted messages are kept, struck through)
 - On close: summary + a **self-contained HTML transcript file** go to the type's transcript channel, or the default one (so the record survives without the dashboard), and the opener gets a DM with **1–5 star rating** buttons
