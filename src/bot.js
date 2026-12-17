@@ -382,6 +382,32 @@ function rosterCard(userId) {
   return embed;
 }
 
+/** What the bot says first in a new ticket. With the type's opening message set (dashboard or HQ → Ticket types),
+ *  the way Ticket Tool does it: the heading, the opener | the staff pinged, the message in a box, then the form;
+ *  without it, the pings and the form. {user}, {staff}, {subject}, {number} and {type} in the message are filled in. */
+function openingMessage({ type, user, id, subject, answers, pingRoles = [], pingUsers = [], earlier = 0 }) {
+  const staffList = [...pingRoles.map((r) => `<@&${r}>`), ...pingUsers.map((u) => `<@${u}>`)];
+  const number = String(id).padStart(4, '0');
+  const fill = (s) => String(s || '').replace(/\{(user|staff|subject|number|type)\}/gi, (_, k) => ({
+    user: `${user}`, staff: staffList.join(' / ') || 'the team', subject, number: `#${number}`, type: type.name,
+  })[k.toLowerCase()]);
+  const title = fill(type.intro_title).trim(), message = fill(type.intro_message).trim();
+  const form = new EmbedBuilder()
+    .setColor(COLOR_OF())
+    .setAuthor({ name: `${type.emoji ? `${type.emoji} ` : ''}${type.name} · File № ${number}` })
+    .setTitle(subject.slice(0, 256))
+    .setFooter({ text: `${!message && S().welcomeMessage ? `${S().welcomeMessage} · ` : ''}${earlier} earlier ticket(s) from this user` })
+    .setTimestamp();
+  if (answers.length === 1) form.setDescription(answers[0].a.slice(0, 4000));
+  else if (answers.length) form.addFields(answers.map((x) => ({ name: x.q.slice(0, 256), value: (x.a || '—').slice(0, 1024) })));
+  const embeds = [form];
+  if (message) embeds.unshift(new EmbedBuilder().setColor(COLOR_OF()).setDescription(message.slice(0, 4000)));
+  const content = title || message
+    ? `${title ? `# ${title.slice(0, 200)}\n` : ''}${user}${staffList.length ? ` | ${staffList.join(' / ')}` : ''}`
+    : [`${user}`, ...staffList].join(' ');
+  return { content: content.slice(0, 2000), embeds, allowedMentions: { users: [user.id, ...pingUsers], roles: pingRoles } };
+}
+
 async function createTicket(interaction, type, subject, answers) {
   const user = interaction.user;
   const g = interaction.guild;
@@ -437,19 +463,9 @@ async function createTicket(interaction, type, subject, answers) {
   const pingRoles = pingRolesFor(type);
   const pingUsers = pingUsersFor(type).filter((u) => u !== user.id);
   const history = q.userHistory.get(g.id, user.id);
-  const embed = new EmbedBuilder()
-    .setColor(COLOR_OF())
-    .setAuthor({ name: `${type.emoji ? `${type.emoji} ` : ''}${type.name} · File № ${String(id).padStart(4, '0')}` })
-    .setTitle(subject.slice(0, 256))
-    .setFooter({ text: `${S().welcomeMessage ? `${S().welcomeMessage} · ` : ''}${history.total - 1} earlier ticket(s) from this user` })
-    .setTimestamp();
-  if (answers.length === 1) embed.setDescription(answers[0].a.slice(0, 4000));
-  else embed.addFields(answers.map((x) => ({ name: x.q.slice(0, 256), value: (x.a || '—').slice(0, 1024) })));
-
   await channel.send({
-    content: [`${user}`, ...pingRoles.map((r) => `<@&${r}>`), ...pingUsers.map((u) => `<@${u}>`)].join(' '),
-    embeds: [embed], components: ticketControls(id),
-    allowedMentions: { users: [user.id, ...pingUsers], roles: pingRoles },
+    ...openingMessage({ type, user, id, subject, answers, pingRoles, pingUsers, earlier: history.total - 1 }),
+    components: ticketControls(id),
   });
 
   if (S().rosterCard && roster.configured()) {
@@ -1121,7 +1137,7 @@ module.exports = {
   status: { error: null }, // last Discord login error, shown on the dashboard
   start: () => client.login(cfg.token),
   isReady: () => client.isReady(),
-  openByChannel, ticketControls, brandName, getAccess, claimTicket, unclaimTicket, closeTicket, sendFromWeb, addNote,
+  openByChannel, ticketControls, openingMessage, brandName, getAccess, claimTicket, unclaimTicket, closeTicket, sendFromWeb, addNote,
   setPriority, renameTicket, transferTicket, lookupUser, reopenTicket, ticketPeople, setPerson, ticketHandlers, assignTicket, tagTicket,
   searchMembers, guildMeta, postPanel, updatePanel, deletePanel, refreshPanels, listPanels, buildPanel,
 };

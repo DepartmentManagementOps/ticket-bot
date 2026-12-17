@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.6.0
+
+### Added
+- **Opening message per ticket type** (`intro_title`, `intro_message` on ticket types; set from HQ ▸ Ticket settings ▸ Ticket types): a heading and what the bot says first in a new ticket, the way Ticket Tool does it. The first message becomes `# heading`, then the opener `|` the staff pinged, then the message in a box, then the form. `{user}`, `{staff}`, `{subject}`, `{number}` and `{type}` are filled in. Up to 100 and 2000 characters. Types without one open as before. When a type has a message, it replaces the welcome line in the form's footer.
+
 ## 2.5.0
 
 ### Changed

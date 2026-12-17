@@ -8,6 +8,8 @@ const STYLES = ['Primary', 'Secondary', 'Success', 'Danger'];
 const SNOWFLAKE = /^\d{17,20}$/;
 const MAX_TYPES = 25; // Discord: 5 rows × 5 buttons per panel
 const MAX_QUESTIONS = 4; // Discord modals hold 5 inputs; one is the subject
+const INTRO_TITLE_MAX = 100;   // a "# " heading in the message, with the pings under it
+const INTRO_MESSAGE_MAX = 2000;
 
 function validateQuestions(list) {
   if (list == null) return { value: null };
@@ -52,6 +54,11 @@ function validateType(body) {
   const rule = normalizeRule(body.roster_rule);
   const qs = validateQuestions(body.questions);
   if (qs.error) return { error: qs.error };
+  // Opening message (optional): a heading and what the bot says first. Empty = the plain opening.
+  const introTitle = String(body.intro_title || '').trim();
+  const introMessage = String(body.intro_message || '').trim();
+  if (introTitle.length > INTRO_TITLE_MAX) return { error: `The opening heading can be ${INTRO_TITLE_MAX} characters at most` };
+  if (introMessage.length > INTRO_MESSAGE_MAX) return { error: `The opening message can be ${INTRO_MESSAGE_MAX} characters at most` };
   return {
     row: {
       name,
@@ -65,6 +72,8 @@ function validateType(body) {
       style: body.style || 'Primary',
       enabled: body.enabled === false ? 0 : 1,
       questions: qs.value,
+      intro_title: introTitle || null,
+      intro_message: introMessage || null,
     },
   };
 }
@@ -110,5 +119,5 @@ function deleteType(id) {
 }
 
 module.exports = {
-  STYLES, MAX_TYPES, MAX_QUESTIONS, validateType, createType, updateType, moveType, deleteType,
+  STYLES, MAX_TYPES, MAX_QUESTIONS, INTRO_TITLE_MAX, INTRO_MESSAGE_MAX, validateType, createType, updateType, moveType, deleteType,
 };

@@ -122,6 +122,8 @@ addColumns('ticket_types', {
   user_ids: "TEXT NOT NULL DEFAULT '[]'", // JSON [userId…]: specific people who get these tickets (besides roles)
   log_channel_id: 'TEXT',                 // transcripts of this type go here (else the default log channel)
   roster_rule: 'TEXT',                    // JSON {minRank, rosters, depts, ping}: roster members who also get these tickets (src/roster.js)
+  intro_title: 'TEXT',                    // opening message: a heading above the pings ("Executive Management Report")
+  intro_message: 'TEXT',                  // opening message: what the bot says first, in a box under it ({user}, {staff}, {subject}, {number}, {type})
 });
 // Panels: each has its own look and its own set of ticket types.
 addColumns('panels', {
@@ -196,12 +198,13 @@ const q = {
   // types
   listTypes: db.prepare(`SELECT * FROM ticket_types ORDER BY position, id`),
   insertType: db.prepare(`
-    INSERT INTO ticket_types (name, emoji, description, role_ids, user_ids, roster_rule, category_id, log_channel_id, style, enabled, questions, position)
-    VALUES (@name, @emoji, @description, @role_ids, @user_ids, @roster_rule, @category_id, @log_channel_id, @style, @enabled, @questions,
+    INSERT INTO ticket_types (name, emoji, description, role_ids, user_ids, roster_rule, category_id, log_channel_id, style, enabled, questions, intro_title, intro_message, position)
+    VALUES (@name, @emoji, @description, @role_ids, @user_ids, @roster_rule, @category_id, @log_channel_id, @style, @enabled, @questions, @intro_title, @intro_message,
             (SELECT COALESCE(MAX(position), 0) + 1 FROM ticket_types))`),
   updateType: db.prepare(`
     UPDATE ticket_types SET name = @name, emoji = @emoji, description = @description, role_ids = @role_ids, user_ids = @user_ids, roster_rule = @roster_rule,
-      category_id = @category_id, log_channel_id = @log_channel_id, style = @style, enabled = @enabled, questions = @questions WHERE id = @id`),
+      category_id = @category_id, log_channel_id = @log_channel_id, style = @style, enabled = @enabled, questions = @questions,
+      intro_title = @intro_title, intro_message = @intro_message WHERE id = @id`),
   setTypePosition: db.prepare(`UPDATE ticket_types SET position = ? WHERE id = ?`),
   deleteType: db.prepare(`DELETE FROM ticket_types WHERE id = ?`),
 
