@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.7.0
+
+### Changed
+- **No separate Subject box** on the ticket form: it asks only the questions (the type's own, else the default question). The ticket's subject is taken from the answers (the first line of the first long answer, else the first answer, up to 80 characters; the type's name if nothing was written), and staff can still rename it. The answer isn't repeated as a title in the opening message. Forms opened before the update still use their Subject box.
+
 ## 2.6.0
 
 ### Added

@@ -58,3 +58,23 @@ test('opening message: limits, clearing, and edits that leave it out keep it', (
   assert.equal(c.intro_title, null);
   assert.equal(c.intro_message, null);
 });
+
+test('the form asks only the questions; the subject comes from the answers', () => {
+  const t = getType(types.createType({ name: 'Form only', questions: [{ label: 'Your Roblox name', style: 'short' }, { label: 'What happened?' }] }).type.id);
+  const plain = getType(types.createType({ name: 'Default question' }).type.id);
+  const ids = (ty) => bot.buildModal(ty).toJSON().components.map((r) => r.components[0].custom_id);
+  if (typeof ids(t)[0] === 'string') {   // real discord.js (CI); the local stand-in doesn't build modals
+    assert.deepEqual(ids(t), ['q0', 'q1'], 'no Subject box');
+    assert.deepEqual(ids(plain), ['q0']);
+  }
+
+  assert.equal(bot.subjectFrom(t, [{ q: 'Your Roblox name', a: 'pentagon' }, { q: 'What happened?', a: '\n**My rank** didn’t update\nafter the rally' }]), 'My rank didn’t update', 'first line of the first long answer, without formatting');
+  assert.equal(bot.subjectFrom(t, [{ q: 'Your Roblox name', a: 'pentagon' }, { q: 'What happened?', a: '' }]), 'pentagon', 'else the first answer');
+  assert.equal(bot.subjectFrom(t, [{ q: 'a', a: '' }, { q: 'b', a: '' }]), 'Form only', 'else the type name');
+  const long = bot.subjectFrom(plain, [{ q: 'Describe your issue', a: 'word '.repeat(40) }]);
+  assert.ok(long.length <= 81 && long.endsWith('word…'), long);
+
+  const m = bot.openingMessage({ type: plain, user, id: 11, subject: 'Hi there', answers: [{ q: 'Describe your issue', a: 'Hi there' }], asked: false });
+  assert.equal(m.embeds[0].toJSON().title, undefined, 'the answer isn’t repeated as a title');
+  assert.equal(m.embeds[0].toJSON().description, 'Hi there');
+});

@@ -15,7 +15,7 @@ A Discord ticket bot with a fast web dashboard where staff can see, reply to, cl
 
 **Ticket types**
 - Create up to 25 types on the dashboard (**Settings → Ticket types**), e.g. *General Support*, *Rank Appeals*, *Event Hosting*
-- Each type has: name, emoji, short description, button colour, its own **handling roles**, specific **people** (user IDs — added to every ticket of that type, pinged, and able to handle it like staff), optional **category**, optional **transcript channel** (falls back to the default one), and its own **form** (up to 4 questions after the subject, short or long, required or optional), and an optional **opening message** (a heading and the first thing the bot says, with `{user}`, `{staff}`, `{subject}`, `{number}`, `{type}`)
+- Each type has: name, emoji, short description, button colour, its own **handling roles**, specific **people** (user IDs — added to every ticket of that type, pinged, and able to handle it like staff), optional **category**, optional **transcript channel** (falls back to the default one), and its own **form** (up to 4 questions; there is no separate subject: it is taken from the first answer, short or long, required or optional), and an optional **opening message** (a heading and the first thing the bot says, with `{user}`, `{staff}`, `{subject}`, `{number}`, `{type}`)
 - Editing, reordering, disabling or deleting a type updates every posted panel instantly
 
 **Bot**

@@ -310,10 +310,11 @@ client.once(Events.ClientReady, async (c) => {
 // ---------- Ticket form ----------
 const questionsFor = (type) => (type.questions?.length ? type.questions : [{ label: S().defaultQuestion, style: 'paragraph', required: true, placeholder: '' }]).slice(0, 4);
 
+// The form asks only the questions (the type's own, else the default one); no separate Subject. The ticket's subject
+// comes from the answers (subjectFrom).
 function buildModal(type) {
   const modal = new ModalBuilder().setCustomId(`ticket:modal:${type.id}`).setTitle(`Open ticket: ${type.name}`.slice(0, 45));
   const rows = [
-    new TextInputBuilder().setCustomId('subject').setLabel('Subject').setStyle(TextInputStyle.Short).setMaxLength(100).setRequired(true),
     ...questionsFor(type).map((qq, i) => {
       const input = new TextInputBuilder().setCustomId(`q${i}`).setLabel(String(qq.label).slice(0, 45))
         .setStyle(qq.style === 'short' ? TextInputStyle.Short : TextInputStyle.Paragraph)
@@ -323,6 +324,16 @@ function buildModal(type) {
     }),
   ];
   return modal.addComponents(rows.map((r) => new ActionRowBuilder().addComponents(r)));
+}
+
+/** A ticket's subject from its form: the first line of the first long answer (else the first answer), up to 80
+ *  characters cut at a word; the type's name when nothing was written. Staff can rename it. */
+function subjectFrom(type, answers) {
+  const pick = answers.find((x, i) => x.a && (questionsFor(type)[i]?.style !== 'short')) || answers.find((x) => x.a);
+  let s = String(pick?.a || '').split('\n').map((l) => l.trim()).find(Boolean) || '';
+  s = s.replace(/[*_~`>#|]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (s.length > 80) s = `${s.slice(0, 80).replace(/\s+\S*$/, '')}…`;
+  return s || type.name;
 }
 
 // Why this user can't open a ticket right now, or null.
@@ -385,7 +396,7 @@ function rosterCard(userId) {
 /** What the bot says first in a new ticket. With the type's opening message set (dashboard or HQ → Ticket types),
  *  the way Ticket Tool does it: the heading, the opener | the staff pinged, the message in a box, then the form;
  *  without it, the pings and the form. {user}, {staff}, {subject}, {number} and {type} in the message are filled in. */
-function openingMessage({ type, user, id, subject, answers, pingRoles = [], pingUsers = [], earlier = 0 }) {
+function openingMessage({ type, user, id, subject, answers, pingRoles = [], pingUsers = [], earlier = 0, asked = true }) {
   const staffList = [...pingRoles.map((r) => `<@&${r}>`), ...pingUsers.map((u) => `<@${u}>`)];
   const number = String(id).padStart(4, '0');
   const fill = (s) => String(s || '').replace(/\{(user|staff|subject|number|type)\}/gi, (_, k) => ({
@@ -395,10 +406,10 @@ function openingMessage({ type, user, id, subject, answers, pingRoles = [], ping
   const form = new EmbedBuilder()
     .setColor(COLOR_OF())
     .setAuthor({ name: `${type.emoji ? `${type.emoji} ` : ''}${type.name} · File № ${number}` })
-    .setTitle(subject.slice(0, 256))
     .setFooter({ text: `${!message && S().welcomeMessage ? `${S().welcomeMessage} · ` : ''}${earlier} earlier ticket(s) from this user` })
     .setTimestamp();
-  if (answers.length === 1) form.setDescription(answers[0].a.slice(0, 4000));
+  if (asked) form.setTitle(subject.slice(0, 256));   // a subject the opener typed (forms before 2.7); else it's their answer
+  if (answers.length === 1) form.setDescription((answers[0].a || '—').slice(0, 4000));
   else if (answers.length) form.addFields(answers.map((x) => ({ name: x.q.slice(0, 256), value: (x.a || '—').slice(0, 1024) })));
   const embeds = [form];
   if (message) embeds.unshift(new EmbedBuilder().setColor(COLOR_OF()).setDescription(message.slice(0, 4000)));
@@ -408,7 +419,7 @@ function openingMessage({ type, user, id, subject, answers, pingRoles = [], ping
   return { content: content.slice(0, 2000), embeds, allowedMentions: { users: [user.id, ...pingUsers], roles: pingRoles } };
 }
 
-async function createTicket(interaction, type, subject, answers) {
+async function createTicket(interaction, type, subject, answers, asked = false) {
   const user = interaction.user;
   const g = interaction.guild;
 
@@ -455,7 +466,7 @@ async function createTicket(interaction, type, subject, answers) {
   const body = answers.length === 1 ? answers[0].a : answers.map((x) => `**${x.q}**\n${x.a || '—'}`).join('\n\n');
   const first = {
     id: `open-${id}`, ticket_id: id, author_id: user.id, author_name: displayName(user),
-    author_avatar: user.displayAvatarURL({ size: 64 }), content: `**${subject}**\n${body}`,
+    author_avatar: user.displayAvatarURL({ size: 64 }), content: asked ? `**${subject}**\n${body}` : body,
     attachments: '[]', is_staff: 0, via_web: 0, created_at: now,
   };
   addMessage(first);
@@ -464,7 +475,7 @@ async function createTicket(interaction, type, subject, answers) {
   const pingUsers = pingUsersFor(type).filter((u) => u !== user.id);
   const history = q.userHistory.get(g.id, user.id);
   await channel.send({
-    ...openingMessage({ type, user, id, subject, answers, pingRoles, pingUsers, earlier: history.total - 1 }),
+    ...openingMessage({ type, user, id, subject, answers, pingRoles, pingUsers, earlier: history.total - 1, asked }),
     components: ticketControls(id),
   });
 
@@ -972,7 +983,10 @@ client.on(Events.InteractionCreate, async (i) => {
       const type = getType(id.split(':')[2]);
       if (!type || !type.enabled) return eph('This ticket type is no longer available.');
       const answers = questionsFor(type).map((qq, idx) => ({ q: qq.label, a: (i.fields.getTextInputValue(`q${idx}`) || '').trim() }));
-      return createTicket(i, type, i.fields.getTextInputValue('subject').trim(), answers);
+      // A form opened before 2.7 still has its Subject box: that answer wins.
+      let asked = '';
+      try { asked = (i.fields.getTextInputValue('subject') || '').trim(); } catch { /* no Subject box */ }
+      return createTicket(i, type, asked || subjectFrom(type, answers), answers, !!asked);
     }
     if (id.startsWith('ticket:rate:')) {
       const [, , tid, n] = id.split(':');
@@ -1137,7 +1151,7 @@ module.exports = {
   status: { error: null }, // last Discord login error, shown on the dashboard
   start: () => client.login(cfg.token),
   isReady: () => client.isReady(),
-  openByChannel, ticketControls, openingMessage, brandName, getAccess, claimTicket, unclaimTicket, closeTicket, sendFromWeb, addNote,
+  openByChannel, ticketControls, openingMessage, buildModal, subjectFrom, brandName, getAccess, claimTicket, unclaimTicket, closeTicket, sendFromWeb, addNote,
   setPriority, renameTicket, transferTicket, lookupUser, reopenTicket, ticketPeople, setPerson, ticketHandlers, assignTicket, tagTicket,
   searchMembers, guildMeta, postPanel, updatePanel, deletePanel, refreshPanels, listPanels, buildPanel,
 };
