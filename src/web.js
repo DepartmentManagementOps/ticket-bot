@@ -384,8 +384,8 @@ module.exports = function startWeb(bot) {
 
   app.post('/api/tickets/:id/reopen', csrf, auth, limit, loadTicket, handler, wrap(async (req, res) => {
     if (req.ticket.status !== 'closed') return res.status(400).json({ error: 'The ticket is open' });
-    const ok = await bot.reopenTicket(req.ticket.id, req.user);
-    res.status(ok ? 200 : 400).json(ok ? { ok } : { error: 'Could not reopen it' });
+    const ok = await bot.reopenTicket(req.ticket.id, req.user);   // true, false (not closed) or why it failed
+    res.status(ok === true ? 200 : 400).json(ok === true ? { ok } : { error: typeof ok === 'string' ? ok : 'Could not reopen it' });
   }));
 
   // People added by hand (the opener and the type's team are there anyway).

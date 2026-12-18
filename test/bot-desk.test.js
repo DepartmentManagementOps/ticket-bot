@@ -69,10 +69,29 @@ test('reopen after the channel is gone makes a new one with the opener and the t
   assert.equal(created.length, 1);
   const ids = created[0].permissionOverwrites.map((o) => o.id);
   assert.ok(ids.includes(ID.opener) && ids.includes(ID.modRole));
+  // Each says whether it's a member or a role, so discord.js takes an opener it hasn't seen since a restart.
+  const { OverwriteType } = require('discord.js');
+  const of = (x) => created[0].permissionOverwrites.find((o) => o.id === x).type;
+  assert.equal(of(ID.opener), OverwriteType.Member);
+  assert.equal(of(ID.modRole), OverwriteType.Role);
   const t = q.getTicket.get(id);
   assert.equal(t.channel_id, '810000000000000000');
   assert.equal(sent.at(-1).content, `<@${ID.opener}>`, 'the opener is pinged');
   settings.update({ closeDelaySeconds: null, ratings: null, dmOnClose: null });
+});
+
+test('reopen says why when Discord won’t make the channel', async () => {
+  settings.update({ closeDelaySeconds: 0 });
+  const { id } = openTicket();
+  await bot.closeTicket(id, STAFF);
+  await new Promise((r) => setTimeout(r, 5));
+  const make = guild.channels.create;
+  guild.channels.create = async () => { throw new Error('Missing Permissions'); };
+  assert.equal(await bot.reopenTicket(id, STAFF), 'The bot is missing Manage Channels or Manage Roles (or can’t see the ticket category)');
+  assert.equal(q.getTicket.get(id).status, 'closed', 'still closed');
+  guild.channels.create = make;
+  assert.equal(await bot.reopenTicket(id, STAFF), true, 'works once it can');
+  settings.update({ closeDelaySeconds: null });
 });
 
 test('people added by hand, adding and removing', async () => {

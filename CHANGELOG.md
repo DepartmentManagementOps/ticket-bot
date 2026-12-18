@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.7.1
+
+### Fixed
+- **Reopening a ticket after a restart** failed with "Server error": channel permissions were given by ID alone, which discord.js only accepts for people it has seen since starting. Permissions now say whether each is a member or a role (new tickets, reopened tickets and type moves). The same could stop new tickets for types with people added.
+- When Discord won't make a ticket channel, the opener and HQ are told why (missing permissions, a full or deleted category, a role or person no longer in the server) instead of a bare error.
+
 ## 2.7.0
 
 ### Changed

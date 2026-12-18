@@ -45,6 +45,19 @@ function channelName(type, id, userName) {
 // The ticket on the desk: HQ's while it is the desk (src/hq.js), else this dashboard's.
 const transcriptUrl = (id) => require('./hq').deskUrl(id);
 const displayName = (u) => u.globalName || u.username;
+// A channel permission for a member or a role by ID. Saying which it is matters: by ID alone discord.js only accepts
+// people it has in memory, so after a restart a reopened ticket (or a type move) failed for an opener it hadn't seen.
+const forMember = (id, allow) => ({ id, allow, type: OverwriteType.Member });
+const forRole = (id, allow) => ({ id, allow, type: OverwriteType.Role });
+// Why Discord wouldn't make a ticket channel, in words staff can act on.
+const whyNoChannel = (err) => {
+  const m = String(err?.message || err);
+  return /Missing Permissions|Missing Access/i.test(m) ? 'The bot is missing Manage Channels or Manage Roles (or can’t see the ticket category)'
+    : /maximum number|30013/i.test(m) ? 'The ticket category is full (Discord allows 50 channels in one)'
+      : /Unknown Channel|parent_id|Invalid Form Body/i.test(m) ? 'The ticket category set for this type no longer exists'
+        : /cached User or Role|Unknown (Role|User|Member)/i.test(m) ? 'A role or person set on this ticket type isn’t in the server any more'
+          : 'Discord wouldn’t make the channel. Try again in a minute';
+};
 const guild = () => client.guilds.cache.get(cfg.guildId);
 // Brand shown on embeds, transcripts and the dashboard: the setting, else the server's name.
 const brandName = () => S().brandName || guild()?.name || 'Tickets';
@@ -446,16 +459,16 @@ async function createTicket(interaction, type, subject, answers, asked = false) 
       topic: `${type.name} ticket #${id} · ${user.username} · ${subject}`.slice(0, 1024),
       permissionOverwrites: [
         { id: g.roles.everyone.id, deny: [P.ViewChannel] },
-        { id: user.id, allow },
-        ...roleIds.map((r) => ({ id: r, allow })),
-        ...usersForType(type).filter((u) => u !== user.id).map((u) => ({ id: u, allow })),
-        { id: client.user.id, allow: [...allow, P.ManageChannels] },
+        forMember(user.id, allow),
+        ...roleIds.map((r) => forRole(r, allow)),
+        ...usersForType(type).filter((u) => u !== user.id).map((u) => forMember(u, allow)),
+        forMember(client.user.id, [...allow, P.ManageChannels]),
       ],
     });
   } catch (err) {
     q.deleteTicket.run(id);
     console.error('Channel create failed:', err.message);
-    return interaction.editReply('Could not create your ticket channel. Please tell a staff member.');
+    return interaction.editReply(`Could not create your ticket channel. Please tell a staff member.\n-# ${whyNoChannel(err)}`);
   }
 
   q.setChannel.run(channel.id, id);
@@ -542,11 +555,11 @@ async function transferTicket(ticketId, staff, typeId) {
     const newRoles = rolesForType(type);
     const allow = { ViewChannel: true, SendMessages: true, ReadMessageHistory: true, AttachFiles: true, EmbedLinks: true };
     for (const r of oldRoles) if (!newRoles.includes(r)) await channel.permissionOverwrites.delete(r).catch(() => {});
-    for (const r of newRoles) await channel.permissionOverwrites.edit(r, allow).catch(() => {});
+    for (const r of newRoles) await channel.permissionOverwrites.edit(r, allow, { type: OverwriteType.Role }).catch(() => {});
     const oldUsers = usersForType(getType(t.type_id)).filter((u) => u !== t.user_id);
     const newUsers = usersForType(type).filter((u) => u !== t.user_id);
     for (const u of oldUsers) if (!newUsers.includes(u)) await channel.permissionOverwrites.delete(u).catch(() => {});
-    for (const u of newUsers) await channel.permissionOverwrites.edit(u, allow).catch(() => {});
+    for (const u of newUsers) await channel.permissionOverwrites.edit(u, allow, { type: OverwriteType.Member }).catch(() => {});
     const parentId = categoryFor(type, g);
     await channel.edit({ name: channelName(type, t.id, t.user_name), ...(parentId && parentId !== channel.parentId ? { parent: parentId, lockPermissions: false } : {}) }).catch(() => {});
   }
@@ -691,19 +704,24 @@ async function reopenTicket(ticketId, staff) {
   if (!channel) {
     const allow = [P.ViewChannel, P.SendMessages, P.ReadMessageHistory, P.AttachFiles, P.EmbedLinks];
     const parentId = categoryFor(type, g);
-    channel = await g.channels.create({
-      name: channelName(type, t.id, t.user_name),
-      type: ChannelType.GuildText,
-      parent: parentId || undefined,
-      topic: `${t.type_name || 'Ticket'} ticket #${t.id} · ${t.user_name} · ${t.subject}`.slice(0, 1024),
-      permissionOverwrites: [
-        { id: g.roles.everyone.id, deny: [P.ViewChannel] },
-        { id: t.user_id, allow },
-        ...rolesForType(type).map((r) => ({ id: r, allow })),
-        ...usersForType(type).filter((u) => u !== t.user_id).map((u) => ({ id: u, allow })),
-        ...(client.user ? [{ id: client.user.id, allow: [...allow, P.ManageChannels] }] : []),
-      ],
-    });
+    try {
+      channel = await g.channels.create({
+        name: channelName(type, t.id, t.user_name),
+        type: ChannelType.GuildText,
+        parent: parentId || undefined,
+        topic: `${t.type_name || 'Ticket'} ticket #${t.id} · ${t.user_name} · ${t.subject}`.slice(0, 1024),
+        permissionOverwrites: [
+          { id: g.roles.everyone.id, deny: [P.ViewChannel], type: OverwriteType.Role },
+          forMember(t.user_id, allow),
+          ...rolesForType(type).map((r) => forRole(r, allow)),
+          ...usersForType(type).filter((u) => u !== t.user_id).map((u) => forMember(u, allow)),
+          ...(client.user ? [forMember(client.user.id, [...allow, P.ManageChannels])] : []),
+        ],
+      });
+    } catch (err) {
+      console.error(`Reopen #${ticketId}: channel create failed:`, err.message);
+      return whyNoChannel(err);
+    }
     q.setChannel.run(channel.id, ticketId);
   }
   q.reopen.run({ id: ticketId, at: Date.now() });
