@@ -8,6 +8,7 @@
 #
 # Logs:     journalctl -u ticket-bot -f
 # Update:   cd /srv/ticket-bot && git pull && npm ci --omit=dev && sudo systemctl restart ticket-bot
+#           (or let deploy/ticket-bot-update.timer do it by itself)
 
 [Unit]
 Description=Discord ticket bot and dashboard

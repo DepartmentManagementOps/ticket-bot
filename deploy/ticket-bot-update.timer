@@ -1,0 +1,22 @@
+# Checks GitHub for a new version of the bot every 5 minutes and updates it (deploy/auto-update.sh).
+#
+# Install (once):
+#   sudo cp deploy/ticket-bot-update.service deploy/ticket-bot-update.timer /etc/systemd/system/
+#   # Bot not in /srv/ticket-bot? Fix the path on ExecStart in ticket-bot-update.service, and put BOT_DIR=... in
+#   # /etc/default/ticket-bot-update. Node from nvm? Add NODE_BIN=<the folder of `which node`> there too.
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now ticket-bot-update.timer
+#
+# Run it now:   sudo systemctl start ticket-bot-update
+# What it did:  journalctl -u ticket-bot-update -n 30
+# Turn it off:  sudo systemctl disable --now ticket-bot-update.timer
+[Unit]
+Description=Check GitHub for a new ticket bot every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+RandomizedDelaySec=30
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,10 @@
+# Updates the bot from GitHub (deploy/auto-update.sh). Started by ticket-bot-update.timer; see that file to install.
+[Unit]
+Description=Update the ticket bot from GitHub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/default/ticket-bot-update
+ExecStart=/srv/ticket-bot/deploy/auto-update.sh

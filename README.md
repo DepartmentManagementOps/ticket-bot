@@ -182,6 +182,7 @@ Tip: an Oracle instance keeps its public IP unless you delete it. If the IP ever
   sudo systemctl daemon-reload && sudo systemctl enable --now ticket-bot
   ```
   Logs: `journalctl -u ticket-bot -f`. Update: `git pull && npm ci --omit=dev && sudo systemctl restart ticket-bot`.
+- **Automatic updates** (optional): `deploy/ticket-bot-update.timer` checks GitHub every 5 minutes and, when `main` has moved, pulls, installs, restarts and checks `/healthz`; if the bot isn't healthy within two minutes it goes back to the version it was on (and skips that bad version until a newer one is pushed). It won't touch a server with local edits or commits. Install steps are at the top of the timer file; see what it did with `journalctl -u ticket-bot-update -n 30`.
 - Docker: `docker build -t ticket-bot . && docker run -d --env-file .env -v $PWD/data:/app/data -p 3000:3000 ticket-bot` (runs as a non-root user, with a health check).
 - Point an uptime monitor (e.g. UptimeRobot) at `BASE_URL/healthz`.
 
