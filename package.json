@@ -1,6 +1,6 @@
 {
   "name": "discord-ticket-bot",
-  "version": "2.7.1",
+  "version": "2.8.0",
   "description": "Discord ticket bot with a live web dashboard, fully configured from the browser",
   "main": "src/index.js",
   "scripts": {

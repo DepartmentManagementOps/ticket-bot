@@ -588,6 +588,7 @@ async function closeTicket(ticketId, closer, reason = null) {
   const t = q.getTicket.get(ticketId);
   if (!t || t.status !== 'open') return false;
   q.close.run({ id: ticketId, closed_at: Date.now(), closed_by: closer.name, closed_by_id: closer.id || null, close_reason: reason });
+  closeReq.clear(ticketId);   // [DMO change] an unanswered close request goes with the close
   openByChannel.delete(t.channel_id);
   updatePresence();
   logSystem(ticketId, `Closed by ${closer.name}${reason ? ` — ${reason}` : ''}`);
@@ -645,6 +646,9 @@ async function closeTicket(ticketId, closer, reason = null) {
   client.users.send(t.user_id, dm).catch(() => {});
   return true;
 }
+
+// [DMO change] Close requests: staff ask the opener if it's sorted (src/closerequest.js).
+const closeReq = require('./closerequest')({ channelOf, logSystem, emit, closeTicket });
 
 function markFirstResponse(ticketId, authorId, at) {
   const t = q.getTicket.get(ticketId);
@@ -725,6 +729,7 @@ async function reopenTicket(ticketId, staff) {
     q.setChannel.run(channel.id, ticketId);
   }
   q.reopen.run({ id: ticketId, at: Date.now() });
+  closeReq.clear(ticketId);   // [DMO change] a reopened ticket starts without a close request
   openByChannel.set(channel.id, { id: ticketId, userId: t.user_id, typeId: t.type_id });
   updatePresence();
   logSystem(ticketId, `Reopened by ${staff.name}`);
@@ -1017,6 +1022,7 @@ client.on(Events.InteractionCreate, async (i) => {
     }
 
     // ---- Inside a ticket ----
+    if (id.startsWith('ticket:cr:')) return closeReq.button(i, me);   // [DMO change] the opener answering a close request
     if (!ticket) return notTicket();
     const t = q.getTicket.get(ticket.id);
 
@@ -1172,4 +1178,5 @@ module.exports = {
   openByChannel, ticketControls, openingMessage, buildModal, subjectFrom, brandName, getAccess, claimTicket, unclaimTicket, closeTicket, sendFromWeb, addNote,
   setPriority, renameTicket, transferTicket, lookupUser, reopenTicket, ticketPeople, setPerson, ticketHandlers, assignTicket, tagTicket,
   searchMembers, guildMeta, postPanel, updatePanel, deletePanel, refreshPanels, listPanels, buildPanel,
+  askToClose: closeReq.ask, withdrawCloseRequest: closeReq.withdraw, closeRequestButton: closeReq.button,   // [DMO change] close requests (src/closerequest.js)
 };

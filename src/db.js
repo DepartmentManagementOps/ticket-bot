@@ -111,6 +111,10 @@ addColumns('tickets', {
   answers: 'TEXT', // JSON [{q, a}] from the opening form
   reminded_at: 'INTEGER', // when the team was reminded about this unanswered ticket
   tags: 'TEXT',           // JSON [name…]: labels from the tag list (src/tags.js)
+  // [DMO change] Close requests (src/closerequest.js): staff asked the opener if it's sorted, and haven't had an answer yet.
+  close_requested_at: 'INTEGER',
+  close_requested_by: 'TEXT',
+  close_request_msg: 'TEXT', // the question's Discord message, so its buttons come off once it's settled
 });
 addColumns('messages', {
   is_note: 'INTEGER NOT NULL DEFAULT 0', // internal staff note: dashboard only, never sent to Discord

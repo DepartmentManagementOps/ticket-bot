@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.8.0
+
+### Added
+- **Close requests** (`POST /api/tickets/:id/close-request`, src/closerequest.js): staff on HQ ask the opener if their ticket is sorted. The bot posts the question in the ticket as plain text, pinging the opener, with **Close ticket** and **Keep open** buttons. Only the opener can answer: Close ticket closes it ("The opener confirmed it’s sorted"), Keep open leaves it open and logs it. `{ cancel: true }` withdraws an unanswered question. Closing or reopening the ticket clears it. Tickets carry `close_requested_at` and `close_requested_by`, so HQ shows that the ticket is waiting on the opener (HQ shows the button only once the bot sends these).
+
 ## 2.7.1
 
 ### Added

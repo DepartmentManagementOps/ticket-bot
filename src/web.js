@@ -382,6 +382,13 @@ module.exports = function startWeb(bot) {
     res.status(ok ? 200 : 400).json(ok ? { ok } : { error: 'Already closed' });
   }));
 
+  // [DMO change] Close request: ask the opener if it's sorted (Close ticket / Keep open buttons in the ticket, src/closerequest.js).
+  // { cancel: true } withdraws a question they haven't answered.
+  app.post('/api/tickets/:id/close-request', csrf, auth, limit, loadTicket, handler, openOnly, wrap(async (req, res) => {
+    const r = req.body?.cancel ? await bot.withdrawCloseRequest(req.ticket.id, req.user) : await bot.askToClose(req.ticket.id, req.user, req.hq ? 'HQ' : 'the dashboard');
+    res.status(r === true ? 200 : 400).json(r === true ? { ok: true } : { error: r });
+  }));
+
   app.post('/api/tickets/:id/reopen', csrf, auth, limit, loadTicket, handler, wrap(async (req, res) => {
     if (req.ticket.status !== 'closed') return res.status(400).json({ error: 'The ticket is open' });
     const ok = await bot.reopenTicket(req.ticket.id, req.user);   // true, false (not closed) or why it failed
