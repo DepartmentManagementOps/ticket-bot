@@ -34,9 +34,18 @@ const openByChannel = new Map();
 
 const slug = (s) => String(s || 'ticket').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 20) || 'ticket';
 // Channel name from the template setting: {type}, {number}, {user}. Discord allows lowercase letters, digits, - and _.
+// [DMO change] A type name too long for 20 characters keeps its last word and the first letter of the others
+// ("Middle Management Report" → mm-report), instead of being cut mid-word (middle-management-re).
+function typeSlug(name) {
+  const full = String(name || 'ticket').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  if (full.length <= 20) return full || 'ticket';
+  const words = full.split('-');
+  const short = words.length > 1 ? `${words.slice(0, -1).map((w) => w[0]).join('')}-${words[words.length - 1]}` : full;
+  return short.length <= 20 ? short : slug(short);
+}
 function channelName(type, id, userName) {
   const name = String(S().channelNameTemplate || '{type}-{number}')
-    .replace(/\{type\}/g, slug(type?.name))
+    .replace(/\{type\}/g, typeSlug(type?.name))
     .replace(/\{number\}/g, String(id).padStart(4, '0'))
     .replace(/\{user\}/g, slug(userName || 'user'))
     .toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/-{2,}/g, '-').replace(/^-|-$/g, '');
@@ -131,7 +140,10 @@ const pingUsersFor = (type) => [...new Set([...(type?.user_ids || []),
   ...(type?.roster_rule?.ping ? roster.matching(type.roster_rule).slice(0, 40) : [])])];
 
 // Category for new/transferred ticket channels: the type's own, else the default, else none.
-const categoryFor = (type, g = guild()) => [type?.category_id, S().categoryId].find((cid) => cid && g.channels.cache.has(cid)) || null;
+// [DMO change] With neither set (or both gone), the category of the channel holding the first ticket panel, so tickets
+// don't land outside every category.
+const panelCategory = (g) => q.listPanels.all().map((p) => g.channels.cache.get(p.channel_id)?.parentId).find(Boolean) || null;
+const categoryFor = (type, g = guild()) => [type?.category_id, S().categoryId].find((cid) => cid && g.channels.cache.has(cid)) || panelCategory(g);
 
 // ---------- Panels ----------
 // panel: a (parsed) panels row, or {} for a default panel with every enabled type as buttons.
@@ -502,6 +514,7 @@ async function createTicket(interaction, type, subject, answers, asked = false) 
 
 async function claimTicket(ticketId, staff, { force = false } = {}) {
   const before = q.getTicket.get(ticketId);
+  if (before && before.user_id === staff.id) return false;   // [DMO change] nobody claims a ticket they opened
   const res = q.claim.run({ id: ticketId, claimed_by: staff.id, claimed_by_name: staff.name, at: Date.now(), force: force ? 1 : 0 });
   if (!res.changes) return false;
   const taken = force && before?.claimed_by && before.claimed_by !== staff.id;
@@ -580,6 +593,9 @@ async function transferTicket(ticketId, staff, typeId) {
   }
   return true;
 }
+
+// [DMO change] Said when someone tries to claim (or be given) a ticket they opened.
+const OWN_TICKET = 'You opened this ticket, so someone else on the team has to handle it.';
 
 // Ticket channels waiting to be deleted after a close: ticket id -> timer.
 const pendingDelete = new Map();
@@ -667,7 +683,8 @@ async function sendFromWeb(ticketId, staff, content, files = [], via = 'the webs
   const msg = await channel.send({
     content: `${content ? `${content.slice(0, REPLY_MAX)}\n` : ''}${replyLine(staff, via)}`,
     files: files.map((f) => new AttachmentBuilder(f.data, { name: f.name })),
-    allowedMentions: { parse: [] },
+    // [DMO change] People pinged from HQ's desk (<@id>) are pinged for real; roles and @everyone never are.
+    allowedMentions: { parse: [], users: [...new Set([...String(content || '').matchAll(/<@!?(\d{17,20})>/g)].map((m) => m[1]))].slice(0, 25) },
   });
   const row = {
     id: msg.id, ticket_id: ticketId, author_id: staff.id, author_name: staff.name, author_avatar: staff.avatar,
@@ -697,7 +714,7 @@ async function reopenTicket(ticketId, staff) {
   const t = q.getTicket.get(ticketId);
   if (!t || t.status !== 'closed') return false;
   const g = guild();
-  if (!g) throw new Error('The bot isn’t connected to Discord');
+  if (!g) return 'The bot isn’t connected to Discord right now. Try again in a minute';   // [DMO change] said, not a server error
   const type = getType(t.type_id) || { name: t.type_name, role_ids: [], user_ids: [], roster_rule: null };
   let channel = null;
   if (pendingDelete.has(ticketId)) {
@@ -916,6 +933,7 @@ async function handleCommand(i, ticket, me, eph) {
   const t = q.getTicket.get(ticket.id);
   switch (i.commandName) {
     case 'claim':
+      if (t.user_id === me.id) return eph(OWN_TICKET);   // [DMO change]
       if (t.claimed_by === me.id) return eph('You already have this ticket. Use `/unclaim` to release it.');
       if (t.claimed_by && !o.getBoolean('take_over')) return eph(`Claimed by **${t.claimed_by_name}**. Use \`/claim take_over:True\` to take it over.`);
       await claimTicket(ticket.id, me, { force: true });
@@ -1041,10 +1059,12 @@ client.on(Events.InteractionCreate, async (i) => {
     switch (id) {
       // Claim toggles: claim if free, release if yours, offer a take-over if someone else's.
       case 'ticket:claim':
+        if (t.user_id === me.id) return eph(OWN_TICKET);   // [DMO change]
         if (!t.claimed_by) return eph((await claimTicket(ticket.id, me)) ? '🙋 You claimed this ticket. Click **Claim / Release** again to release it.' : 'Someone claimed it a moment ago.');
         if (t.claimed_by === me.id) { await unclaimTicket(ticket.id, me); return eph('↩️ Released. Anyone on the team can pick it up.'); }
         return ephWith(`Claimed by **${t.claimed_by_name}**.`, row(btn('ticket:takeover', 'Take over', '✋', ButtonStyle.Danger)));
       case 'ticket:takeover':
+        if (t.user_id === me.id) return eph(OWN_TICKET);   // [DMO change]
         await claimTicket(ticket.id, me, { force: true });
         return done('✋ You took over this ticket.');
 
@@ -1053,10 +1073,10 @@ client.on(Events.InteractionCreate, async (i) => {
           PRIORITIES.map((p) => ({ label: `${p[0].toUpperCase()}${p.slice(1)}`, value: p, emoji: { name: PRIORITY_ICON[p] }, default: p === t.priority })))));
       case 'ticket:act:rename':
         return i.showModal(textModal('ticket:m:rename', 'Rename ticket', 'Subject', { value: t.subject, max: 100, style: TextInputStyle.Short }));
-      case 'ticket:act:transfer': {
+      case 'ticket:act:transfer': {   // [DMO change] the prompt warns they may lose access
         const others = getTypes().filter((x) => x.id !== t.type_id).slice(0, 25);
         if (!others.length) return eph('There is no other ticket type to move this to.');
-        return ephWith('Move this ticket to another type (its team gets access and is pinged):', row(new StringSelectMenuBuilder().setCustomId('ticket:set:transfer')
+        return ephWith('Move this ticket to another type (its team gets access and is pinged). You may lose access to it after moving it.', row(new StringSelectMenuBuilder().setCustomId('ticket:set:transfer')
           .setPlaceholder('Ticket type').addOptions(others.map((x) => ({
             label: x.name.slice(0, 100), value: String(x.id), ...(x.description ? { description: x.description.slice(0, 100) } : {}),
             ...(x.emoji && !x.emoji.startsWith('<') ? { emoji: { name: x.emoji } } : {}),

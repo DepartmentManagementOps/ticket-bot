@@ -131,3 +131,9 @@ test('channel names follow the template', () => {
   assert.equal(bot.channelName({ name: 'Billing' }, 3), 'billing-0003');
   settings.update({ channelNameTemplate: null });
 });
+
+test('a type name too long for a channel keeps its last word', () => {
+  assert.equal(bot.channelName({ name: 'Middle Management Report' }, 25), 'mm-report-0025');
+  assert.equal(bot.channelName({ name: 'Executive Management' }, 21), 'executive-management-0021', 'fits, so kept whole');
+  assert.equal(bot.channelName({ name: 'Supercalifragilisticexpialidocious' }, 1), 'supercalifragilistic-0001', 'one long word is cut');
+});
