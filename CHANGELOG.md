@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.9.0
+
+### Changed
+- **Shorter channel names for long ticket types**: a type name over 20 characters keeps its last word and the first letter of the others (`Middle Management Report` → `mm-report-0025`) instead of being cut mid-word (`middle-management-re-0025`).
+- **Ticket channels always land in a category**: with no category on the type and no default category (or both deleted), new, reopened and moved tickets go in the category of the channel holding the first ticket panel, instead of outside every category.
+- **Moving a ticket warns staff** that they may lose access to it after the move (the Transfer prompt in Discord).
+- **People pinged from HQ's desk are pinged** (`<@id>` in a website reply). Roles and @everyone still never are.
+
+### Fixed
+- **Nobody can claim a ticket they opened**: the Claim button, `/claim`, Take over and HQ's claim and assign all refuse it.
+- **Reopen never answers "Server error"**: if Discord isn't connected or anything else goes wrong, HQ is told why.
+
 ## 2.8.0
 
 ### Added

@@ -137,3 +137,47 @@ test('tags on a ticket are logged as a system line', async () => {
   const lines = q.messages.all(id).filter((m) => m.author_name === 'System').map((m) => m.content);
   assert.deepEqual(lines.sort(), ['Person tagged it Bug', 'Person tagged it Rank change and removed Bug']);
 });
+
+test('nobody claims a ticket they opened', async () => {
+  const { id } = openTicket();
+  assert.equal(await bot.claimTicket(id, { id: ID.opener, name: 'Opener' }), false);
+  assert.equal(q.getTicket.get(id).claimed_by, null);
+  assert.equal(await bot.claimTicket(id, STAFF), true, 'staff still can');
+});
+
+test('reopen without Discord says so instead of throwing', async () => {
+  settings.update({ closeDelaySeconds: 0, ratings: false, dmOnClose: false });
+  const { id } = openTicket();
+  await bot.closeTicket(id, STAFF);
+  bot.client.guilds.cache.delete(ID.guild);
+  try {
+    assert.match(String(await bot.reopenTicket(id, STAFF)), /isn’t connected to Discord/);
+    assert.equal(q.getTicket.get(id).status, 'closed');
+  } finally { bot.client.guilds.cache.set(ID.guild, guild); settings.update({ closeDelaySeconds: null, ratings: null, dmOnClose: null }); }
+});
+
+test('reopened tickets go in the ticket panel\'s category when no category is set', async () => {
+  settings.update({ closeDelaySeconds: 0, ratings: false, dmOnClose: false, categoryId: null });
+  q.insertPanel.run({ message_id: '830000000000000001', channel_id: '830000000000000002', title: null, description: null, mode: 'buttons', type_ids: null, placeholder: null, color: null, footer: null, show_list: 1, created_at: Date.now() });
+  guild.channels.cache.set('830000000000000002', { id: '830000000000000002', parentId: '830000000000000003' });
+  guild.channels.cache.set('830000000000000003', { id: '830000000000000003' });
+  try {
+    const { id } = openTicket();
+    await bot.closeTicket(id, STAFF);
+    await new Promise((r) => setTimeout(r, 5));
+    const before = created.length;
+    assert.equal(await bot.reopenTicket(id, STAFF), true);
+    assert.equal(created[before].parent, '830000000000000003');
+  } finally {
+    q.deletePanel.run('830000000000000001'); guild.channels.cache.clear();
+    settings.update({ closeDelaySeconds: null, ratings: null, dmOnClose: null });
+  }
+});
+
+test('people pinged from the desk are pinged for real; roles never', async () => {
+  const { id } = openTicket();
+  await bot.sendFromWeb(id, STAFF, `Hi <@${ID.opener}>, <@&${ID.modRole}> and <@600000000000000555>`, [], 'HQ');
+  const m = sent.at(-1);
+  assert.deepEqual(m.allowedMentions.users, [ID.opener, '600000000000000555']);
+  assert.deepEqual(m.allowedMentions.parse, []);
+});

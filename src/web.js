@@ -347,6 +347,7 @@ module.exports = function startWeb(bot) {
   }));
 
   app.post('/api/tickets/:id/claim', csrf, auth, limit, loadTicket, handler, openOnly, wrap(async (req, res) => {
+    if (req.ticket.user_id === req.user.id) return res.status(403).json({ error: 'You opened this ticket, so someone else on the team has to handle it' });   // [DMO change]
     const ok = await bot.claimTicket(req.ticket.id, req.user, { force: !!req.body?.force });
     res.status(ok ? 200 : 409).json(ok ? { ok } : { error: 'Someone already claimed this ticket' });
   }));
@@ -391,7 +392,8 @@ module.exports = function startWeb(bot) {
 
   app.post('/api/tickets/:id/reopen', csrf, auth, limit, loadTicket, handler, wrap(async (req, res) => {
     if (req.ticket.status !== 'closed') return res.status(400).json({ error: 'The ticket is open' });
-    const ok = await bot.reopenTicket(req.ticket.id, req.user);   // true, false (not closed) or why it failed
+    // [DMO change] Anything Discord throws is said in words, not as "Server error".
+    const ok = await bot.reopenTicket(req.ticket.id, req.user).catch((err) => { console.error(`Reopen #${req.ticket.id}:`, err); return `Couldn’t reopen it: ${String(err?.message || err).slice(0, 200)}`; });   // true, false (not closed) or why it failed
     res.status(ok === true ? 200 : 400).json(ok === true ? { ok } : { error: typeof ok === 'string' ? ok : 'Could not reopen it' });
   }));
 
@@ -410,6 +412,7 @@ module.exports = function startWeb(bot) {
     const id = String(req.body?.user_id || '');
     const to = (await bot.ticketHandlers(req.ticket.id)).find((h) => h.id === id) || (id === req.user.id ? { id, name: req.user.name } : null);
     if (!to) return res.status(400).json({ error: 'They aren’t on this ticket type’s team' });
+    if (to.id === req.ticket.user_id) return res.status(400).json({ error: 'They opened this ticket, so someone else on the team has to handle it' });   // [DMO change]
     const ok = await bot.assignTicket(req.ticket.id, req.user, to);
     res.status(ok ? 200 : 400).json(ok ? { ok } : { error: 'Could not assign it' });
   }));
