@@ -16,6 +16,8 @@ const backup = require('./backup');
 const roster = require('./roster');
 const hq = require('./hq');
 const tags = require('./tags');
+const desk = require('./desk');   // [DMO change] what HQ's desk needs on each ticket
+const targets = require('./targets');   // [DMO change] reply targets: due sort, overdue filter and counts
 const fs = require('fs');
 const { version } = require('../package.json');
 const STARTED = Date.now();
@@ -24,7 +26,7 @@ const SNOWFLAKE = /^\d{17,20}$/;
 const PRIORITY_RANK = `CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END`;
 
 const parseAtt = (m) => ({ ...m, attachments: typeof m.attachments === 'string' ? JSON.parse(m.attachments || '[]') : m.attachments || [] });
-const parseTicket = (t) => (t ? { ...t, answers: t.answers ? JSON.parse(t.answers) : null, tags: tags.parse(t.tags) } : t);
+const parseTicket = (t) => (t ? { ...t, answers: t.answers ? JSON.parse(t.answers) : null, tags: tags.parse(t.tags), ...desk.extras(t) } : t);   // [DMO change] desk.extras
 
 module.exports = function startWeb(bot) {
   const app = express();
@@ -196,11 +198,12 @@ module.exports = function startWeb(bot) {
     allTypes: req.access.all,
     typeIds: access.typeIds(req.access),
     brandName: bot.brandName(),
+    features: desk.FEATURES,   // [DMO change] what this version can do, so HQ hides the rest
   }));
 
   // Public-ish type list (names/emojis) for filters and badges.
   app.get('/api/types', auth, (req, res) => {
-    res.json({ types: getTypes().map((t) => ({ id: t.id, name: t.name, emoji: t.emoji, enabled: t.enabled })) });
+    res.json({ types: getTypes().map((t) => ({ id: t.id, name: t.name, emoji: t.emoji, enabled: t.enabled, reply_hours: t.reply_hours, stages: t.stages })) });   // [DMO change] target, stages
   });
 
   app.get('/api/stats', auth, staff, (req, res) => {
@@ -211,6 +214,7 @@ module.exports = function startWeb(bot) {
         COALESCE(SUM(status = 'open'), 0)                                        AS open,
         COALESCE(SUM(status = 'open' AND claimed_by IS NULL), 0)                 AS unclaimed,
         COALESCE(SUM(status = 'open' AND first_response_at IS NULL), 0)          AS unanswered,
+        COALESCE(SUM(status = 'open' AND (turn IS NULL OR turn = 'staff')), 0)   AS needs_reply,   -- [DMO change] staff's turn (src/turn.js)
         COALESCE(SUM(status = 'open' AND priority IN ('high', 'urgent')), 0)     AS urgent,
         COALESCE(SUM(status = 'closed' AND closed_at > @since), 0)               AS closed24h,
         AVG(CASE WHEN created_at > @week AND first_response_at IS NOT NULL THEN first_response_at - created_at END) AS frt7d,
@@ -229,13 +233,16 @@ module.exports = function startWeb(bot) {
         COALESCE(SUM(status = 'open'), 0) AS open,
         COALESCE(SUM(status = 'open' AND claimed_by IS NULL), 0) AS unclaimed,
         COALESCE(SUM(status = 'open' AND first_response_at IS NULL), 0) AS unanswered,
+        COALESCE(SUM(status = 'open' AND (turn IS NULL OR turn = 'staff')), 0) AS needsReply,   -- [DMO change] src/turn.js
+        COALESCE(SUM(status = 'open' AND turn = 'member'), 0) AS withMember,
         COALESCE(SUM(status = 'open' AND claimed_by = @me), 0) AS mine,
         COALESCE(SUM(created_at >= @today), 0) AS openedToday,
         COALESCE(SUM(status = 'closed' AND closed_at >= @today), 0) AS closedToday,
         AVG(CASE WHEN created_at > @week AND first_response_at IS NOT NULL THEN first_response_at - created_at END) AS frt7d,
         AVG(CASE WHEN rated_at > @week THEN rating END) AS rating7d,
-        MIN(CASE WHEN status = 'open' AND first_response_at IS NULL THEN created_at END) AS oldestWaiting
-      FROM tickets WHERE ${where}`).get(p);
+        MIN(CASE WHEN status = 'open' AND first_response_at IS NULL THEN created_at END) AS oldestWaiting,
+        COALESCE(SUM(${targets.OVERDUE}), 0) AS overdue
+      FROM tickets WHERE ${where}`).get({ ...p, now });   // [DMO change] overdue
     const cols = 'id, subject, user_name, user_avatar, type_id, type_name, priority, claimed_by, claimed_by_name, created_at, last_activity, first_response_at, message_count, status';
     // Needs attention: urgent/high first, then the longest-waiting tickets nobody has answered.
     const attention = prep(`SELECT ${cols} FROM tickets WHERE ${where} AND status = 'open'
@@ -268,9 +275,9 @@ module.exports = function startWeb(bot) {
     const mins = (a, b) => (a && b ? Math.round((b - a) / 60000) : '');
     // Quote every cell; neutralise spreadsheet formulas in user-supplied text.
     const cell = (v) => { let x = String(v ?? ''); if (/^[=+\-@\t\r]/.test(x)) x = `'${x}`; return `"${x.replace(/"/g, '""')}"`; };
-    const head = ['Ticket', 'Type', 'Subject', 'Opened by', 'Opened by ID', 'Status', 'Priority', 'Opened', 'First response (min)', 'Claimed by', 'Closed', 'Closed by', 'Time to close (min)', 'Close reason', 'Rating', 'Messages', 'Tags'];
+    const head = ['Ticket', 'Type', 'Subject', 'Opened by', 'Opened by ID', 'Status', 'Priority', 'Opened', 'First response (min)', 'Claimed by', 'Closed', 'Closed by', 'Time to close (min)', 'Close reason', 'Rating', 'Messages', 'Tags', 'Rating comment'];   // [DMO change] the last one
     const lines = rows.map((t) => [t.id, t.type_name, t.subject, t.user_name, t.user_id, t.status, t.priority, iso(t.created_at), mins(t.created_at, t.first_response_at),
-      t.claimed_by_name, iso(t.closed_at), t.closed_by, mins(t.created_at, t.closed_at), t.close_reason, t.rating, t.message_count, tags.parse(t.tags).join(', ')].map(cell).join(','));
+      t.claimed_by_name, iso(t.closed_at), t.closed_by, mins(t.created_at, t.closed_at), t.close_reason, t.rating, t.message_count, tags.parse(t.tags).join(', '), t.rating_comment].map(cell).join(','));
     res.set('Content-Type', 'text/csv; charset=utf-8');
     res.set('Content-Disposition', `attachment; filename="tickets-${new Date().toISOString().slice(0, 10)}-${days}d.csv"`);
     res.send(`﻿${[head.map(cell).join(','), ...lines].join('\r\n')}\r\n`);
@@ -286,9 +293,12 @@ module.exports = function startWeb(bot) {
     if (status === 'open' || status === 'closed') { where.push('status = @status'); p.status = status; }
     if (status === 'unclaimed') where.push(`status = 'open' AND claimed_by IS NULL`);
     if (status === 'mine') { where.push(`status = 'open' AND claimed_by = @me`); p.me = req.user.id; }
+    if (status === 'staff' || status === 'member') where.push(status === 'staff' ? `status = 'open' AND (turn IS NULL OR turn = 'staff')` : `status = 'open' AND turn = 'member'`);   // [DMO change] by turn (src/turn.js)
+    if (status === 'overdue') { where.push(targets.OVERDUE); p.now = Date.now(); }   // [DMO change] open and past the reply target
     if (req.query.type) { where.push('type_id = @type'); p.type = Number(req.query.type); }
     if (PRIORITIES.includes(req.query.priority)) { where.push('priority = @prio'); p.prio = req.query.priority; }
     if (req.query.tag) { where.push(`EXISTS (SELECT 1 FROM json_each(COALESCE(tickets.tags, '[]')) WHERE value = @tag COLLATE NOCASE)`); p.tag = String(req.query.tag).slice(0, 40); }
+    const stageWhere = require('./stages').where(req.query.stage, p); if (stageWhere) where.push(stageWhere);   // [DMO change] ?stage=
     if (search) {
       const inMessages = search.length >= 3
         ? ` OR EXISTS (SELECT 1 FROM messages m WHERE m.ticket_id = tickets.id AND m.is_note = 0 AND m.content LIKE @s ESCAPE '\\')`
@@ -303,6 +313,7 @@ module.exports = function startWeb(bot) {
       oldest: 'id ASC',
       activity: 'last_activity DESC, id DESC',
       priority: `${PRIORITY_RANK}, id DESC`,
+      due: targets.SORT,   // [DMO change] soonest reply due first, nothing due last
     }[req.query.sort] || 'id DESC';
     const rows = prep(`SELECT * FROM tickets WHERE ${where.join(' AND ')} ORDER BY ${order} LIMIT @limit OFFSET @offset`).all(p);
     res.json({ tickets: rows.map(parseTicket), hasMore: rows.length === limitN });
@@ -390,6 +401,18 @@ module.exports = function startWeb(bot) {
     res.status(r === true ? 200 : 400).json(r === true ? { ok: true } : { error: r });
   }));
 
+  // [DMO change] Whose turn it is, set by hand: { turn: 'staff' | 'member' } (src/turn.js).
+  app.post('/api/tickets/:id/turn', csrf, auth, limit, loadTicket, handler, openOnly, wrap(async (req, res) => {
+    const r = bot.setTurn(req.ticket.id, req.user, String(req.body?.turn || ''));
+    res.status(r === true ? 200 : 400).json(r === true ? { ok: true } : { error: r });
+  }));
+
+  // [DMO change] Stage on types that have them (src/stages.js): { stage }. The member is told in the ticket.
+  app.post('/api/tickets/:id/stage', csrf, auth, limit, loadTicket, handler, openOnly, wrap(async (req, res) => {
+    const r = await bot.setStage(req.ticket.id, req.user, req.body?.stage, req.hq ? 'HQ' : 'the dashboard');
+    res.status(r === true ? 200 : 400).json(r === true ? { ok: true } : { error: r });
+  }));
+
   app.post('/api/tickets/:id/reopen', csrf, auth, limit, loadTicket, handler, wrap(async (req, res) => {
     if (req.ticket.status !== 'closed') return res.status(400).json({ error: 'The ticket is open' });
     // [DMO change] Anything Discord throws is said in words, not as "Server error".
@@ -471,7 +494,7 @@ module.exports = function startWeb(bot) {
     const byType = prep(`
       SELECT type_id, MAX(type_name) AS type_name, COUNT(*) AS opened,
         AVG(CASE WHEN first_response_at IS NOT NULL THEN first_response_at - created_at END) AS avg_first_response,
-        AVG(rating) AS avg_rating
+        AVG(rating) AS avg_rating, ${targets.BY_TYPE}
       FROM tickets WHERE ${where} AND created_at >= @since GROUP BY type_id ORDER BY opened DESC`).all(p);
 
     const byTag = prep(`
@@ -507,7 +530,10 @@ module.exports = function startWeb(bot) {
     for (const r of prep(`SELECT CAST(((created_at - @tz) % 86400000) / 3600000 AS INTEGER) AS h, COUNT(*) AS n FROM tickets
         WHERE ${where} AND created_at >= @since GROUP BY h`).all(p)) if (r.h >= 0 && r.h < 24) hours[r.h] = r.n;
 
-    res.json({ days, series: [...series.values()], totals, ratingDist, byType, byTag, staff: staffRows, hours });
+    // [DMO change] The most recent low ratings, with what the opener said went wrong (src/ratingcomment.js).
+    const lowRatings = prep(`SELECT id, subject, type_name, rating, rated_at, rating_comment AS comment, claimed_by_name FROM tickets
+      WHERE ${where} AND rated_at >= @since AND rating BETWEEN 1 AND 3 ORDER BY rated_at DESC, id DESC LIMIT 20`).all(p);
+    res.json({ days, series: [...series.values()], totals, ratingDist, byType, byTag, staff: staffRows, hours, lowRatings });
   });
 
   // ---------- Saved replies ----------
@@ -597,7 +623,7 @@ module.exports = function startWeb(bot) {
   });
 
   const typeResult = (res, r) => (r.error ? res.status(r.status || 400).json({ error: r.error }) : res.json({ type: r.type }));
-  const TYPE_FIELDS = ['name', 'emoji', 'description', 'role_ids', 'user_ids', 'roster_rule', 'category_id', 'log_channel_id', 'style', 'enabled', 'questions'];
+  const TYPE_FIELDS = ['name', 'emoji', 'description', 'role_ids', 'user_ids', 'roster_rule', 'category_id', 'log_channel_id', 'style', 'enabled', 'questions', 'reply_hours', 'stages'];   // [DMO change] the last two
   app.post('/api/admin/types', csrf, auth, admin, (req, res) => {
     const r = types.createType(req.body || {});
     if (r.type) log(req, 'type.create', r.type.name);
@@ -651,6 +677,14 @@ module.exports = function startWeb(bot) {
     } catch (err) {
       res.status(502).json({ error: `Discord error: ${err.message}` });
     }
+  }));
+
+  // [DMO change] A known issue notice on a panel (src/notice.js); empty text takes it down.
+  app.post('/api/admin/panels/:messageId/notice', csrf, auth, admin, wrap(async (req, res) => {
+    const r = await bot.setPanelNotice(String(req.params.messageId), req.body || {});
+    if (r.error) return res.status(r.status || 400).json({ error: r.error });
+    log(req, 'panel.notice', r.title || 'Panel', r.notice ? { notice: r.notice, until: r.until } : { notice: null });
+    res.json({ panel: r.panel });
   }));
 
   app.delete('/api/admin/panels/:messageId', csrf, auth, admin, wrap(async (req, res) => {

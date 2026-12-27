@@ -11,6 +11,7 @@ const panels = require('./panels');
 const { q, addMessage, prep, getTypes, getType, PRIORITIES } = require('./db');
 const { renderTranscript } = require('./transcript');
 const roster = require('./roster');
+const turnOf = require('./turn');   // [DMO change] whose turn it is (src/turn.js)
 
 const P = PermissionFlagsBits;
 const S = () => settings.get();
@@ -180,7 +181,7 @@ function buildPanel(panel = {}) {
       })));
     }
   }
-  return { embeds: [embed], components: rows };
+  return { embeds: [...require('./notice').embeds(p), embed], components: rows };   // [DMO change] a known issue above the panel (src/notice.js)
 }
 
 // Post a panel. `data` is already validated (see src/panels.js); {} posts a default panel with every type.
@@ -290,11 +291,14 @@ const commands = [
   new SlashCommandBuilder().setName('priority').setDescription('Set this ticket\'s priority')
     .addStringOption((o) => o.setName('level').setDescription('Priority').setRequired(true).addChoices(...priorityChoices)),
   new SlashCommandBuilder().setName('transfer').setDescription('Move this ticket to another ticket type (and its team)')
-    .addStringOption((o) => o.setName('type').setDescription('Ticket type').setRequired(true).setAutocomplete(true)),
+    .addStringOption((o) => o.setName('type').setDescription('Ticket type').setRequired(true).setAutocomplete(true))   // [DMO change] the note option follows
+    .addStringOption((o) => o.setName('note').setDescription('Handover note for the next team').setRequired(true).setMaxLength(1000)),   // [DMO change] src/handover.js
   new SlashCommandBuilder().setName('note').setDescription('Add an internal note (only staff see it, on the dashboard)')
     .addStringOption((o) => o.setName('text').setDescription('Note').setRequired(true).setMaxLength(2000)),
   new SlashCommandBuilder().setName('snippet').setDescription('Show a saved reply only to you, to copy and send yourself')
     .addStringOption((o) => o.setName('name').setDescription('Saved reply').setRequired(true).setAutocomplete(true)),
+  turnOf.COMMAND,   // [DMO change] /waiting (src/turn.js)
+  require('./stages').command,   // [DMO change] /stage (src/stages.js)
 ].map((c) => c.toJSON());
 
 // Ticket types or settings changed on the dashboard: re-render posted panels once things settle.
@@ -324,6 +328,8 @@ client.once(Events.ClientReady, async (c) => {
   const sweep = () => {
     remindUnanswered().catch((e) => console.error('Reminder sweep failed:', e.message));
     sweepInactive().catch((e) => console.error('Inactivity sweep failed:', e.message));
+    targets.sweepDue().catch((e) => console.error('Reply target sweep failed:', e.message));   // [DMO change]
+    notices.sweep().catch((e) => console.error('Notice sweep failed:', e.message));   // [DMO change] expired known issue notices (src/notice.js)
   };
   setInterval(sweep, 60_000).unref();
   sweep();
@@ -577,7 +583,9 @@ async function transferTicket(ticketId, staff, typeId) {
     await channel.edit({ name: channelName(type, t.id, t.user_name), ...(parentId && parentId !== channel.parentId ? { parent: parentId, lockPermissions: false } : {}) }).catch(() => {});
   }
   q.setType.run({ id: ticketId, type_id: type.id, type_name: type.name });
+  stageDesk.moved(ticketId, type);   // [DMO change] the stage starts over on the new type
   q.unclaim.run(ticketId);
+  turnOf.restart(ticketId);   // [DMO change] the new team's turn, from now
   const entry = channel && openByChannel.get(channel.id);
   if (entry) entry.typeId = type.id;
   logSystem(ticketId, `${staff.name} transferred the ticket to ${type.name}`);
@@ -650,6 +658,7 @@ async function closeTicket(ticketId, closer, reason = null) {
   if (!dmOnClose && !ratings) return true;
   // The opener's copy links to this dashboard, where they can read their own tickets (HQ is for staff).
   const dm = { embeds: dmOnClose ? [EmbedBuilder.from(summary).setDescription(`[View transcript](${require('./hq').localUrl(ticketId)})`)] : [] };
+  stageDesk.toDm(dm, t);   // [DMO change] the stage it reached
   if (dmOnClose && dmTranscript) {
     const html = renderTranscript(closed, q.messages.all(ticketId), { includeNotes: false, brand: brandName() });
     dm.files = [new AttachmentBuilder(Buffer.from(html, 'utf8'), { name: `ticket-${String(ticketId).padStart(4, '0')}.html` })];
@@ -665,6 +674,15 @@ async function closeTicket(ticketId, closer, reason = null) {
 
 // [DMO change] Close requests: staff ask the opener if it's sorted (src/closerequest.js).
 const closeReq = require('./closerequest')({ channelOf, logSystem, emit, closeTicket });
+const turns = turnOf({ logSystem, emit });   // [DMO change] staff set whose turn it is (src/turn.js)
+// [DMO change] Reply targets: ping once per turn when a ticket is past its type's target (src/targets.js).
+const targets = require('./targets')({ channelOf, logSystem, notice, pingRolesFor, pingUsersFor, guild });
+// [DMO change] Known issue notices on panels (src/notice.js).
+const notices = require('./notice')({ client, buildPanel, listPanels });
+const ratingComment = require('./ratingcomment')({ emit });   // [DMO change] what went wrong after a low rating (src/ratingcomment.js)
+const handover = require('./handover')({ addNote, transferTicket, getType });   // [DMO change] handover notes on moves (src/handover.js)
+// [DMO change] Stages on appeals and reports (src/stages.js).
+const stageDesk = require('./stages')({ channelOf, logSystem, emit });
 
 function markFirstResponse(ticketId, authorId, at) {
   const t = q.getTicket.get(ticketId);
@@ -747,6 +765,9 @@ async function reopenTicket(ticketId, staff) {
   }
   q.reopen.run({ id: ticketId, at: Date.now() });
   closeReq.clear(ticketId);   // [DMO change] a reopened ticket starts without a close request
+  turnOf.restart(ticketId);   // [DMO change] and on staff's turn, from now
+  ratingComment.clear(ticketId);   // [DMO change] the rating comment goes with the rating
+  stageDesk.reopened(ticketId);   // [DMO change] decided goes back under review
   openByChannel.set(channel.id, { id: ticketId, userId: t.user_id, typeId: t.type_id });
   updatePresence();
   logSystem(ticketId, `Reopened by ${staff.name}`);
@@ -836,14 +857,14 @@ async function sweepInactive() {
   const now = Date.now();
   const idleMs = autoCloseHours * 3600_000;
   const graceMs = autoCloseGraceHours * 3600_000;
-  for (const t of q.staleCandidates.all(cfg.guildId, now - idleMs)) {
+  for (const t of turnOf.stale(cfg.guildId, now - idleMs)) {   // [DMO change] only tickets waiting on the member
     if (!t.stale_warned_at) {
       q.setStaleWarned.run(now, t.id);
-      logSystem(t.id, `No activity for ${autoCloseHours}h — auto-close warning sent`);
+      logSystem(t.id, `No reply from ${t.user_name || 'the member'} for ${autoCloseHours}h, auto-close warning sent`);   // [DMO change] the wording
       const ch = await channelOf(t);
       ch?.send({
         content: `<@${t.user_id}>`,
-        ...notice(`⏰ This ticket has been quiet for a while. It will close automatically in **${autoCloseGraceHours}h** unless someone replies.`, 0xc9a227),
+        ...notice(`We’re waiting on your reply. This ticket will close in **${autoCloseGraceHours}h** unless you reply.`, 0xc9a227),   // [DMO change] the wording
         allowedMentions: { users: [t.user_id] },
       }).catch(() => {});
     } else if (now - t.stale_warned_at >= graceMs) {
@@ -859,6 +880,7 @@ async function remindUnanswered(now = Date.now()) {
   if (!mins) return 0;
   let n = 0;
   for (const t of q.remindCandidates.all(cfg.guildId, now - mins * 60_000)) {
+    if (getType(t.type_id)?.reply_hours) continue;   // [DMO change] the type's reply target reminds instead (src/targets.js)
     q.setReminded.run(now, t.id);
     const type = getType(t.type_id);
     const roles = guild() ? pingRolesFor(type) : [];
@@ -930,6 +952,8 @@ async function handleCommand(i, ticket, me, eph) {
     return closeTicket(ticket.id, me, o.getString('reason'));
   }
   if (!canHandle(i.member, ticket)) return eph('Only staff for this ticket type can do that.');
+  if (i.commandName === 'waiting') return turns.command(i, ticket, me, eph);   // [DMO change] src/turn.js
+  if (i.commandName === 'stage') return stageDesk.slash(i, ticket, me, eph);   // [DMO change] src/stages.js
   const t = q.getTicket.get(ticket.id);
   switch (i.commandName) {
     case 'claim':
@@ -959,8 +983,7 @@ async function handleCommand(i, ticket, me, eph) {
       const raw = o.getString('type', true);
       const type = getType(raw) || getTypes().find((x) => x.name.toLowerCase() === raw.toLowerCase());
       if (!type) return eph('Unknown ticket type — pick one from the list.');
-      await i.deferReply({ flags: MessageFlags.Ephemeral });
-      return i.editReply((await transferTicket(ticket.id, me, type.id)) ? `🔀 Moved to ${type.name}.` : 'Could not transfer.');
+      return handover.command(i, ticket.id, me, type);   // [DMO change] with its handover note
     }
     case 'note':
       addNote(ticket.id, me, o.getString('text', true));
@@ -1034,10 +1057,12 @@ client.on(Events.InteractionCreate, async (i) => {
       const stars = Math.min(5, Math.max(1, Number(n)));
       if (q.rate.run(stars, Date.now(), Number(tid), i.user.id).changes > 0) {
         emit('ticket.updated', Number(tid));
+        if (stars <= ratingComment.LOW) return ratingComment.ask(i, Number(tid), stars);   // [DMO change] asks what went wrong
         return done(`Thanks! You rated this ticket ${'★'.repeat(stars)}${'☆'.repeat(5 - stars)}.`);
       }
       return done('This ticket has already been rated.');
     }
+    if (id.startsWith('ticket:rc:')) return ratingComment.interaction(i);   // [DMO change] the opener saying what went wrong (DMs)
 
     // ---- Inside a ticket ----
     if (id.startsWith('ticket:cr:')) return closeReq.button(i, me);   // [DMO change] the opener answering a close request
@@ -1055,6 +1080,7 @@ client.on(Events.InteractionCreate, async (i) => {
 
     // Everything else: staff who handle this ticket type.
     if (!canHandle(i.member, ticket)) return staffOnly();
+    if (id.startsWith('ticket:m:handover:')) return handover.submit(i, ticket.id, me);   // [DMO change] the handover note's form, sent
 
     switch (id) {
       // Claim toggles: claim if free, release if yours, offer a take-over if someone else's.
@@ -1100,12 +1126,8 @@ client.on(Events.InteractionCreate, async (i) => {
       case 'ticket:set:prio':
         await setPriority(ticket.id, me, i.values[0]);
         return done(`Priority set to ${PRIORITY_ICON[i.values[0]]} ${i.values[0]}.`);
-      case 'ticket:set:transfer': {
-        const type = getType(i.values[0]);
-        await i.deferUpdate();
-        const ok = type && (await transferTicket(ticket.id, me, type.id));
-        return i.editReply({ content: ok ? `🔀 Moved to ${type.name}.` : 'Could not transfer.', components: [] });
-      }
+      case 'ticket:set:transfer':
+        return handover.form(i, ticket.id);   // [DMO change] the handover note's form, then the move
       case 'ticket:set:snippet': {
         const sn = q.getSnippet.get(Number(i.values[0]));
         if (!sn) return done('That saved reply no longer exists.');
@@ -1198,5 +1220,9 @@ module.exports = {
   openByChannel, ticketControls, openingMessage, buildModal, subjectFrom, brandName, getAccess, claimTicket, unclaimTicket, closeTicket, sendFromWeb, addNote,
   setPriority, renameTicket, transferTicket, lookupUser, reopenTicket, ticketPeople, setPerson, ticketHandlers, assignTicket, tagTicket,
   searchMembers, guildMeta, postPanel, updatePanel, deletePanel, refreshPanels, listPanels, buildPanel,
+  sweepDue: targets.sweepDue,   // [DMO change] reply targets (src/targets.js)
   askToClose: closeReq.ask, withdrawCloseRequest: closeReq.withdraw, closeRequestButton: closeReq.button,   // [DMO change] close requests (src/closerequest.js)
+  setTurn: (ticketId, staff, turn) => turns.set(ticketId, staff, turn), sweepInactive,   // [DMO change] src/turn.js; the sweep, for its tests
+  setPanelNotice: notices.set, sweepNotices: notices.sweep,   // [DMO change] known issue notices (src/notice.js)
+  setStage: stageDesk.setStage,   // [DMO change] stages (src/stages.js)
 };

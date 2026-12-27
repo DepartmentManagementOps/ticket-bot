@@ -3,6 +3,7 @@
 const { db, q, getTypes, getType, invalidateTypes } = require('./db');
 const bus = require('./bus');
 const { normalizeRule } = require('./roster');
+const { markPastDue } = require('./targets');   // [DMO change] reply targets
 
 const STYLES = ['Primary', 'Secondary', 'Success', 'Danger'];
 const SNOWFLAKE = /^\d{17,20}$/;
@@ -59,6 +60,9 @@ function validateType(body) {
   const introMessage = String(body.intro_message || '').trim();
   if (introTitle.length > INTRO_TITLE_MAX) return { error: `The opening heading can be ${INTRO_TITLE_MAX} characters at most` };
   if (introMessage.length > INTRO_MESSAGE_MAX) return { error: `The opening message can be ${INTRO_MESSAGE_MAX} characters at most` };
+  // [DMO change] Reply target in hours (empty: none), and whether its tickets go through stages.
+  const replyHours = body.reply_hours === undefined || body.reply_hours === null || body.reply_hours === '' ? null : Number(body.reply_hours);
+  if (replyHours !== null && (!Number.isInteger(replyHours) || replyHours < 1 || replyHours > 720)) return { error: 'The reply target must be a whole number of hours from 1 to 720' };
   return {
     row: {
       name,
@@ -74,6 +78,8 @@ function validateType(body) {
       questions: qs.value,
       intro_title: introTitle || null,
       intro_message: introMessage || null,
+      reply_hours: replyHours,
+      stages: body.stages === true || body.stages === 1 ? 1 : 0,
     },
   };
 }
@@ -96,6 +102,7 @@ function updateType(id, patch) {
   const { row, error } = validateType({ ...cur, ...patch, id: cur.id });
   if (error) return { error };
   q.updateType.run({ ...row, id: cur.id });
+  if (row.reply_hours && row.reply_hours !== cur.reply_hours) markPastDue(cur.id);   // [DMO change] no ping for every old ticket at once
   changed();
   return { type: getType(cur.id) };
 }
