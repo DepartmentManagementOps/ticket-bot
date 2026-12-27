@@ -59,6 +59,9 @@ function validateType(body) {
   const introMessage = String(body.intro_message || '').trim();
   if (introTitle.length > INTRO_TITLE_MAX) return { error: `The opening heading can be ${INTRO_TITLE_MAX} characters at most` };
   if (introMessage.length > INTRO_MESSAGE_MAX) return { error: `The opening message can be ${INTRO_MESSAGE_MAX} characters at most` };
+  // [DMO change] Reply target in hours (empty: none), and whether its tickets go through stages.
+  const replyHours = body.reply_hours === undefined || body.reply_hours === null || body.reply_hours === '' ? null : Number(body.reply_hours);
+  if (replyHours !== null && (!Number.isInteger(replyHours) || replyHours < 1 || replyHours > 720)) return { error: 'The reply target must be a whole number of hours from 1 to 720' };
   return {
     row: {
       name,
@@ -74,6 +77,8 @@ function validateType(body) {
       questions: qs.value,
       intro_title: introTitle || null,
       intro_message: introMessage || null,
+      reply_hours: replyHours,
+      stages: body.stages === true || body.stages === 1 ? 1 : 0,
     },
   };
 }

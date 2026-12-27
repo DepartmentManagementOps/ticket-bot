@@ -16,6 +16,7 @@ const backup = require('./backup');
 const roster = require('./roster');
 const hq = require('./hq');
 const tags = require('./tags');
+const desk = require('./desk');   // [DMO change] what HQ's desk needs on each ticket
 const fs = require('fs');
 const { version } = require('../package.json');
 const STARTED = Date.now();
@@ -24,7 +25,7 @@ const SNOWFLAKE = /^\d{17,20}$/;
 const PRIORITY_RANK = `CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END`;
 
 const parseAtt = (m) => ({ ...m, attachments: typeof m.attachments === 'string' ? JSON.parse(m.attachments || '[]') : m.attachments || [] });
-const parseTicket = (t) => (t ? { ...t, answers: t.answers ? JSON.parse(t.answers) : null, tags: tags.parse(t.tags) } : t);
+const parseTicket = (t) => (t ? { ...t, answers: t.answers ? JSON.parse(t.answers) : null, tags: tags.parse(t.tags), ...desk.extras(t) } : t);   // [DMO change] desk.extras
 
 module.exports = function startWeb(bot) {
   const app = express();
@@ -196,11 +197,12 @@ module.exports = function startWeb(bot) {
     allTypes: req.access.all,
     typeIds: access.typeIds(req.access),
     brandName: bot.brandName(),
+    features: desk.FEATURES,   // [DMO change] what this version can do, so HQ hides the rest
   }));
 
   // Public-ish type list (names/emojis) for filters and badges.
   app.get('/api/types', auth, (req, res) => {
-    res.json({ types: getTypes().map((t) => ({ id: t.id, name: t.name, emoji: t.emoji, enabled: t.enabled })) });
+    res.json({ types: getTypes().map((t) => ({ id: t.id, name: t.name, emoji: t.emoji, enabled: t.enabled, reply_hours: t.reply_hours, stages: t.stages })) });   // [DMO change] target, stages
   });
 
   app.get('/api/stats', auth, staff, (req, res) => {
@@ -597,7 +599,7 @@ module.exports = function startWeb(bot) {
   });
 
   const typeResult = (res, r) => (r.error ? res.status(r.status || 400).json({ error: r.error }) : res.json({ type: r.type }));
-  const TYPE_FIELDS = ['name', 'emoji', 'description', 'role_ids', 'user_ids', 'roster_rule', 'category_id', 'log_channel_id', 'style', 'enabled', 'questions'];
+  const TYPE_FIELDS = ['name', 'emoji', 'description', 'role_ids', 'user_ids', 'roster_rule', 'category_id', 'log_channel_id', 'style', 'enabled', 'questions', 'reply_hours', 'stages'];   // [DMO change] the last two
   app.post('/api/admin/types', csrf, auth, admin, (req, res) => {
     const r = types.createType(req.body || {});
     if (r.type) log(req, 'type.create', r.type.name);

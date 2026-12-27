@@ -115,6 +115,13 @@ addColumns('tickets', {
   close_requested_at: 'INTEGER',
   close_requested_by: 'TEXT',
   close_request_msg: 'TEXT', // the question's Discord message, so its buttons come off once it's settled
+  // [DMO change] Whose turn it is (src/turn.js): 'staff' or 'member', and since when. NULL reads as 'staff'.
+  turn: 'TEXT',
+  turn_at: 'INTEGER',
+  due_reminded_at: 'INTEGER',  // when staff were pinged that this turn is past the type's reply target (src/targets.js)
+  stage: 'TEXT',               // received, review, decision or decided, on types with stages (src/stages.js)
+  stage_at: 'INTEGER',
+  rating_comment: 'TEXT',      // what the opener said went wrong after a low rating (src/ratingcomment.js)
 });
 addColumns('messages', {
   is_note: 'INTEGER NOT NULL DEFAULT 0', // internal staff note: dashboard only, never sent to Discord
@@ -127,6 +134,9 @@ addColumns('ticket_types', {
   log_channel_id: 'TEXT',                 // transcripts of this type go here (else the default log channel)
   roster_rule: 'TEXT',                    // JSON {minRank, rosters, depts, ping}: roster members who also get these tickets (src/roster.js)
   intro_title: 'TEXT',                    // opening message: a heading above the pings ("Executive Management Report")
+  // [DMO change] Staff should reply within this many hours of their turn starting (NULL: no target); tickets go through stages.
+  reply_hours: 'INTEGER',
+  stages: 'INTEGER NOT NULL DEFAULT 0',
   intro_message: 'TEXT',                  // opening message: what the bot says first, in a box under it ({user}, {staff}, {subject}, {number}, {type})
 });
 // Panels: each has its own look and its own set of ticket types.
@@ -138,6 +148,8 @@ addColumns('panels', {
   footer: 'TEXT',
   show_list: 'INTEGER NOT NULL DEFAULT 1',   // append "emoji Name — description" lines to the text
   created_at: 'INTEGER',
+  notice: 'TEXT',            // [DMO change] a known issue shown on the panel (src/notice.js), and when it comes off (NULL: by hand)
+  notice_until: 'INTEGER',
 });
 db.exec(`
 CREATE INDEX IF NOT EXISTS idx_tickets_type    ON tickets (guild_id, type_id, id DESC);
@@ -191,6 +203,9 @@ const q = {
       (@id, @ticket_id, @author_id, @author_name, @author_avatar, @content, @attachments, @is_staff, @via_web, @is_note, @created_at)`),
   // Human messages count as activity (inactivity timer resets); system lines and notes only bump the counter.
   bumpTicket: db.prepare(`UPDATE tickets SET last_activity = ?, stale_warned_at = NULL, message_count = message_count + 1 WHERE id = ?`),
+  // [DMO change] Hands the turn over; the time stays when it's already theirs, so a second message doesn't restart the wait.
+  setTurn: db.prepare(`UPDATE tickets SET turn = @turn, turn_at = @at, due_reminded_at = NULL, stale_warned_at = NULL
+    WHERE id = @id AND (turn IS NULL OR turn != @turn)`),
   bumpCount: db.prepare(`UPDATE tickets SET message_count = message_count + 1 WHERE id = ?`),
   getMessage: db.prepare(`SELECT * FROM messages WHERE id = ?`),
   editMessage: db.prepare(`UPDATE messages SET content = ?, edited_at = ? WHERE id = ?`),
@@ -202,13 +217,13 @@ const q = {
   // types
   listTypes: db.prepare(`SELECT * FROM ticket_types ORDER BY position, id`),
   insertType: db.prepare(`
-    INSERT INTO ticket_types (name, emoji, description, role_ids, user_ids, roster_rule, category_id, log_channel_id, style, enabled, questions, intro_title, intro_message, position)
-    VALUES (@name, @emoji, @description, @role_ids, @user_ids, @roster_rule, @category_id, @log_channel_id, @style, @enabled, @questions, @intro_title, @intro_message,
+    INSERT INTO ticket_types (name, emoji, description, role_ids, user_ids, roster_rule, category_id, log_channel_id, style, enabled, questions, intro_title, intro_message, reply_hours, stages, position)
+    VALUES (@name, @emoji, @description, @role_ids, @user_ids, @roster_rule, @category_id, @log_channel_id, @style, @enabled, @questions, @intro_title, @intro_message, @reply_hours, @stages,
             (SELECT COALESCE(MAX(position), 0) + 1 FROM ticket_types))`),
   updateType: db.prepare(`
     UPDATE ticket_types SET name = @name, emoji = @emoji, description = @description, role_ids = @role_ids, user_ids = @user_ids, roster_rule = @roster_rule,
       category_id = @category_id, log_channel_id = @log_channel_id, style = @style, enabled = @enabled, questions = @questions,
-      intro_title = @intro_title, intro_message = @intro_message WHERE id = @id`),
+      intro_title = @intro_title, intro_message = @intro_message, reply_hours = @reply_hours, stages = @stages WHERE id = @id`),
   setTypePosition: db.prepare(`UPDATE ticket_types SET position = ? WHERE id = ?`),
   deleteType: db.prepare(`DELETE FROM ticket_types WHERE id = ?`),
 
@@ -244,8 +259,12 @@ const q = {
 const addMessage = db.transaction((row) => {
   const info = q.insertMessage.run({ is_note: 0, ...row });
   if (info.changes) {
-    if (row.author_id && !row.is_note) q.bumpTicket.run(row.created_at, row.ticket_id);
-    else q.bumpCount.run(row.ticket_id);
+    if (row.author_id && !row.is_note) {
+      q.bumpTicket.run(row.created_at, row.ticket_id);
+      // [DMO change] A reply from staff makes it the member's turn; anything from the opener or someone added makes it staff's.
+      const staffReply = row.is_staff && row.author_id !== q.getTicket.get(row.ticket_id)?.user_id;
+      q.setTurn.run({ id: row.ticket_id, turn: staffReply ? 'member' : 'staff', at: row.created_at });
+    } else q.bumpCount.run(row.ticket_id);
   }
   return info.changes > 0;
 });
@@ -261,7 +280,7 @@ function parseRule(s) {
 function getTypes() {
   if (!typesCache) {
     typesCache = q.listTypes.all().map((t) => ({
-      ...t, role_ids: JSON.parse(t.role_ids || '[]'), user_ids: JSON.parse(t.user_ids || '[]'), roster_rule: parseRule(t.roster_rule), enabled: !!t.enabled, questions: parseQuestions(t.questions),
+      ...t, role_ids: JSON.parse(t.role_ids || '[]'), user_ids: JSON.parse(t.user_ids || '[]'), roster_rule: parseRule(t.roster_rule), enabled: !!t.enabled, stages: !!t.stages, questions: parseQuestions(t.questions),
     }));
   }
   return typesCache;
