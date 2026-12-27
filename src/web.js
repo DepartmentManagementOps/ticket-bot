@@ -270,9 +270,9 @@ module.exports = function startWeb(bot) {
     const mins = (a, b) => (a && b ? Math.round((b - a) / 60000) : '');
     // Quote every cell; neutralise spreadsheet formulas in user-supplied text.
     const cell = (v) => { let x = String(v ?? ''); if (/^[=+\-@\t\r]/.test(x)) x = `'${x}`; return `"${x.replace(/"/g, '""')}"`; };
-    const head = ['Ticket', 'Type', 'Subject', 'Opened by', 'Opened by ID', 'Status', 'Priority', 'Opened', 'First response (min)', 'Claimed by', 'Closed', 'Closed by', 'Time to close (min)', 'Close reason', 'Rating', 'Messages', 'Tags'];
+    const head = ['Ticket', 'Type', 'Subject', 'Opened by', 'Opened by ID', 'Status', 'Priority', 'Opened', 'First response (min)', 'Claimed by', 'Closed', 'Closed by', 'Time to close (min)', 'Close reason', 'Rating', 'Messages', 'Tags', 'Rating comment'];   // [DMO change] the last one
     const lines = rows.map((t) => [t.id, t.type_name, t.subject, t.user_name, t.user_id, t.status, t.priority, iso(t.created_at), mins(t.created_at, t.first_response_at),
-      t.claimed_by_name, iso(t.closed_at), t.closed_by, mins(t.created_at, t.closed_at), t.close_reason, t.rating, t.message_count, tags.parse(t.tags).join(', ')].map(cell).join(','));
+      t.claimed_by_name, iso(t.closed_at), t.closed_by, mins(t.created_at, t.closed_at), t.close_reason, t.rating, t.message_count, tags.parse(t.tags).join(', '), t.rating_comment].map(cell).join(','));
     res.set('Content-Type', 'text/csv; charset=utf-8');
     res.set('Content-Disposition', `attachment; filename="tickets-${new Date().toISOString().slice(0, 10)}-${days}d.csv"`);
     res.send(`﻿${[head.map(cell).join(','), ...lines].join('\r\n')}\r\n`);
@@ -509,7 +509,10 @@ module.exports = function startWeb(bot) {
     for (const r of prep(`SELECT CAST(((created_at - @tz) % 86400000) / 3600000 AS INTEGER) AS h, COUNT(*) AS n FROM tickets
         WHERE ${where} AND created_at >= @since GROUP BY h`).all(p)) if (r.h >= 0 && r.h < 24) hours[r.h] = r.n;
 
-    res.json({ days, series: [...series.values()], totals, ratingDist, byType, byTag, staff: staffRows, hours });
+    // [DMO change] The most recent low ratings, with what the opener said went wrong (src/ratingcomment.js).
+    const lowRatings = prep(`SELECT id, subject, type_name, rating, rated_at, rating_comment AS comment, claimed_by_name FROM tickets
+      WHERE ${where} AND rated_at >= @since AND rating BETWEEN 1 AND 3 ORDER BY rated_at DESC, id DESC LIMIT 20`).all(p);
+    res.json({ days, series: [...series.values()], totals, ratingDist, byType, byTag, staff: staffRows, hours, lowRatings });
   });
 
   // ---------- Saved replies ----------

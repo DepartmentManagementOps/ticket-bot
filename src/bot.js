@@ -665,6 +665,7 @@ async function closeTicket(ticketId, closer, reason = null) {
 
 // [DMO change] Close requests: staff ask the opener if it's sorted (src/closerequest.js).
 const closeReq = require('./closerequest')({ channelOf, logSystem, emit, closeTicket });
+const ratingComment = require('./ratingcomment')({ emit });   // [DMO change] what went wrong after a low rating (src/ratingcomment.js)
 
 function markFirstResponse(ticketId, authorId, at) {
   const t = q.getTicket.get(ticketId);
@@ -747,6 +748,7 @@ async function reopenTicket(ticketId, staff) {
   }
   q.reopen.run({ id: ticketId, at: Date.now() });
   closeReq.clear(ticketId);   // [DMO change] a reopened ticket starts without a close request
+  ratingComment.clear(ticketId);   // [DMO change] the rating comment goes with the rating
   openByChannel.set(channel.id, { id: ticketId, userId: t.user_id, typeId: t.type_id });
   updatePresence();
   logSystem(ticketId, `Reopened by ${staff.name}`);
@@ -1034,10 +1036,12 @@ client.on(Events.InteractionCreate, async (i) => {
       const stars = Math.min(5, Math.max(1, Number(n)));
       if (q.rate.run(stars, Date.now(), Number(tid), i.user.id).changes > 0) {
         emit('ticket.updated', Number(tid));
+        if (stars <= ratingComment.LOW) return ratingComment.ask(i, Number(tid), stars);   // [DMO change] asks what went wrong
         return done(`Thanks! You rated this ticket ${'★'.repeat(stars)}${'☆'.repeat(5 - stars)}.`);
       }
       return done('This ticket has already been rated.');
     }
+    if (id.startsWith('ticket:rc:')) return ratingComment.interaction(i);   // [DMO change] the opener saying what went wrong (DMs)
 
     // ---- Inside a ticket ----
     if (id.startsWith('ticket:cr:')) return closeReq.button(i, me);   // [DMO change] the opener answering a close request
