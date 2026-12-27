@@ -3,6 +3,7 @@
 const { db, q, getTypes, getType, invalidateTypes } = require('./db');
 const bus = require('./bus');
 const { normalizeRule } = require('./roster');
+const { markPastDue } = require('./targets');   // [DMO change] reply targets
 
 const STYLES = ['Primary', 'Secondary', 'Success', 'Danger'];
 const SNOWFLAKE = /^\d{17,20}$/;
@@ -101,6 +102,7 @@ function updateType(id, patch) {
   const { row, error } = validateType({ ...cur, ...patch, id: cur.id });
   if (error) return { error };
   q.updateType.run({ ...row, id: cur.id });
+  if (row.reply_hours && row.reply_hours !== cur.reply_hours) markPastDue(cur.id);   // [DMO change] no ping for every old ticket at once
   changed();
   return { type: getType(cur.id) };
 }

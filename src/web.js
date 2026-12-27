@@ -17,6 +17,7 @@ const roster = require('./roster');
 const hq = require('./hq');
 const tags = require('./tags');
 const desk = require('./desk');   // [DMO change] what HQ's desk needs on each ticket
+const targets = require('./targets');   // [DMO change] reply targets: due sort, overdue filter and counts
 const fs = require('fs');
 const { version } = require('../package.json');
 const STARTED = Date.now();
@@ -239,8 +240,9 @@ module.exports = function startWeb(bot) {
         COALESCE(SUM(status = 'closed' AND closed_at >= @today), 0) AS closedToday,
         AVG(CASE WHEN created_at > @week AND first_response_at IS NOT NULL THEN first_response_at - created_at END) AS frt7d,
         AVG(CASE WHEN rated_at > @week THEN rating END) AS rating7d,
-        MIN(CASE WHEN status = 'open' AND first_response_at IS NULL THEN created_at END) AS oldestWaiting
-      FROM tickets WHERE ${where}`).get(p);
+        MIN(CASE WHEN status = 'open' AND first_response_at IS NULL THEN created_at END) AS oldestWaiting,
+        COALESCE(SUM(${targets.OVERDUE}), 0) AS overdue
+      FROM tickets WHERE ${where}`).get({ ...p, now });   // [DMO change] overdue
     const cols = 'id, subject, user_name, user_avatar, type_id, type_name, priority, claimed_by, claimed_by_name, created_at, last_activity, first_response_at, message_count, status';
     // Needs attention: urgent/high first, then the longest-waiting tickets nobody has answered.
     const attention = prep(`SELECT ${cols} FROM tickets WHERE ${where} AND status = 'open'
@@ -292,6 +294,7 @@ module.exports = function startWeb(bot) {
     if (status === 'unclaimed') where.push(`status = 'open' AND claimed_by IS NULL`);
     if (status === 'mine') { where.push(`status = 'open' AND claimed_by = @me`); p.me = req.user.id; }
     if (status === 'staff' || status === 'member') where.push(status === 'staff' ? `status = 'open' AND (turn IS NULL OR turn = 'staff')` : `status = 'open' AND turn = 'member'`);   // [DMO change] by turn (src/turn.js)
+    if (status === 'overdue') { where.push(targets.OVERDUE); p.now = Date.now(); }   // [DMO change] open and past the reply target
     if (req.query.type) { where.push('type_id = @type'); p.type = Number(req.query.type); }
     if (PRIORITIES.includes(req.query.priority)) { where.push('priority = @prio'); p.prio = req.query.priority; }
     if (req.query.tag) { where.push(`EXISTS (SELECT 1 FROM json_each(COALESCE(tickets.tags, '[]')) WHERE value = @tag COLLATE NOCASE)`); p.tag = String(req.query.tag).slice(0, 40); }
@@ -309,6 +312,7 @@ module.exports = function startWeb(bot) {
       oldest: 'id ASC',
       activity: 'last_activity DESC, id DESC',
       priority: `${PRIORITY_RANK}, id DESC`,
+      due: targets.SORT,   // [DMO change] soonest reply due first, nothing due last
     }[req.query.sort] || 'id DESC';
     const rows = prep(`SELECT * FROM tickets WHERE ${where.join(' AND ')} ORDER BY ${order} LIMIT @limit OFFSET @offset`).all(p);
     res.json({ tickets: rows.map(parseTicket), hasMore: rows.length === limitN });
@@ -483,7 +487,7 @@ module.exports = function startWeb(bot) {
     const byType = prep(`
       SELECT type_id, MAX(type_name) AS type_name, COUNT(*) AS opened,
         AVG(CASE WHEN first_response_at IS NOT NULL THEN first_response_at - created_at END) AS avg_first_response,
-        AVG(rating) AS avg_rating
+        AVG(rating) AS avg_rating, ${targets.BY_TYPE}
       FROM tickets WHERE ${where} AND created_at >= @since GROUP BY type_id ORDER BY opened DESC`).all(p);
 
     const byTag = prep(`
