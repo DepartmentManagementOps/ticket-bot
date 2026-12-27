@@ -49,7 +49,7 @@ test('past the target: pings the team once per turn, in plain words', async () =
   const text = m.embeds[0].toJSON().description;
   assert.equal(text, '⏳ This ticket has been waiting **25 h** for a reply. Can someone pick it up?');
   assert.doesNotMatch(text, /overdue|target|24/i, 'the opener sees this: no target named');
-  assert.ok(systemLines(id).includes('Past the 24 h reply target, the team reminded'));
+  assert.ok(systemLines(id).includes('No reply for 25 h, the team reminded'));
   assert.ok(q.getTicket.get(id).due_reminded_at);
   assert.equal(await bot.sweepDue(now + 60_000), 0, 'once per turn');
   close(fresh);
@@ -73,7 +73,7 @@ test('a claimed ticket pings the person who claimed it', async () => {
   assert.equal(sent[0].content, `<@${ID.person}>`);
   assert.deepEqual(sent[0].allowedMentions, { roles: [], users: [ID.person] });
   assert.equal(sent[0].embeds[0].toJSON().description, '⏳ This ticket has been waiting **30 h** for a reply.');
-  assert.ok(systemLines(id).includes('Past the 24 h reply target, Person reminded'));
+  assert.ok(systemLines(id).includes('No reply for 30 h, Person reminded'));
   close(id);
 });
 

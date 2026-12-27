@@ -45,6 +45,7 @@ function stages({ channelOf, logSystem, emit }) {
     const t = q.getTicket.get(ticketId);
     if (!t || t.status !== 'open') return 'The ticket is closed';
     if (!getType(t.type_id)?.stages) return 'This ticket type doesn’t use stages';
+    if (String(staff.id) === t.user_id) return 'You opened this ticket, so someone else on the team sets its stage';
     if (!STAGES.includes(stage)) return 'Pick one of the four stages';
     const from = stageOf(t);
     if (from === stage) return true;

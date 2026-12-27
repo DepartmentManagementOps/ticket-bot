@@ -40,7 +40,7 @@ function targets({ channelOf, logSystem, notice, pingRolesFor, pingUsersFor, gui
       const roles = t.claimed_by ? [] : guild() ? pingRolesFor(type) : [];
       const users = t.claimed_by ? [t.claimed_by] : pingUsersFor(type).filter((u) => u !== t.user_id);
       const wait = waited(now - (t.turn_at || t.created_at));
-      logSystem(t.id, `Past the ${type.reply_hours} h reply target, ${t.claimed_by ? t.claimed_by_name || 'the claimer' : 'the team'} reminded`);
+      logSystem(t.id, `No reply for ${wait}, ${t.claimed_by ? t.claimed_by_name || 'the claimer' : 'the team'} reminded`);
       const ch = await channelOf(t);
       await ch?.send({
         content: [...roles.map((r) => `<@&${r}>`), ...users.map((u) => `<@${u}>`)].join(' ') || undefined,

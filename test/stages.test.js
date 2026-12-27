@@ -185,3 +185,9 @@ test('HQ: the route sets it, tickets carry stage, and ?stage= filters', async ()
   assert.ok(!(await ids('decision')).includes(moved.id), 'switched off: no longer matches');
   types.updateType(appeals.id, { ...appeals, stages: true });
 });
+
+test('whoever opened the ticket can’t set its stage', async () => {
+  const { id } = openTicket();
+  assert.match(await bot.setStage(id, { id: ID.opener, name: 'Opener' }, 'decided', 'HQ'), /someone else on the team/);
+  assert.equal(q.getTicket.get(id).stage, null);
+});

@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.10.0
+
+HQ reads `features` on `GET /api/me` and shows each of these once the bot has it. Nothing to configure; the new columns are added on start.
+
+### Added
+- **Whose turn it is** (src/turn.js): open tickets carry `turn` (`staff` or `member`) and `turn_at`. Every message hands it over; staff can set it by hand from HQ (`POST /api/tickets/:id/turn`) or with `/waiting`. Open tickets from before the update get theirs from their messages on start. `?status=staff` and `?status=member` list by turn.
+- **Reply targets** (`reply_hours` on ticket types, src/targets.js): once per turn, a ticket past its type's target pings whoever claimed it, else the type's team. Types with a target skip the general unanswered reminder. `?sort=due`, `?status=overdue`, and the share of first replies within the target in analytics.
+- **Known issue notices** (`POST /api/admin/panels/:id/notice`, src/notice.js): a short notice above a panel, taken down by hand or at a set time.
+- **What went wrong after a low rating** (src/ratingcomment.js): a rating of 3 or less asks the opener, in their DM, what went wrong. Optional. Shown on HQ, in the transcript and in the CSV (last column).
+- **Stages** (`stages` on ticket types, src/stages.js): received, under review, awaiting decision, decided, set from HQ (`POST /api/tickets/:id/stage`) or with `/stage`. The opener is told in the ticket; only Decided pings them. Whoever opened the ticket can't set its stage.
+
+### Changed
+- **Auto-close only closes tickets waiting on the opener.** A ticket staff haven't answered no longer closes itself, and the warning says "We’re waiting on your reply".
+- **Moving a ticket needs a handover note** (src/handover.js): `/transfer` has a required `note`, and the Transfer menu opens a form for it. The note is saved as a staff note before the move.
+
 ## 2.9.0
 
 ### Changed
