@@ -180,7 +180,7 @@ function buildPanel(panel = {}) {
       })));
     }
   }
-  return { embeds: [embed], components: rows };
+  return { embeds: [...require('./notice').embeds(p), embed], components: rows };   // [DMO change] a known issue above the panel (src/notice.js)
 }
 
 // Post a panel. `data` is already validated (see src/panels.js); {} posts a default panel with every type.
@@ -324,6 +324,7 @@ client.once(Events.ClientReady, async (c) => {
   const sweep = () => {
     remindUnanswered().catch((e) => console.error('Reminder sweep failed:', e.message));
     sweepInactive().catch((e) => console.error('Inactivity sweep failed:', e.message));
+    notices.sweep().catch((e) => console.error('Notice sweep failed:', e.message));   // [DMO change] expired known issue notices (src/notice.js)
   };
   setInterval(sweep, 60_000).unref();
   sweep();
@@ -665,6 +666,8 @@ async function closeTicket(ticketId, closer, reason = null) {
 
 // [DMO change] Close requests: staff ask the opener if it's sorted (src/closerequest.js).
 const closeReq = require('./closerequest')({ channelOf, logSystem, emit, closeTicket });
+// [DMO change] Known issue notices on panels (src/notice.js).
+const notices = require('./notice')({ client, buildPanel, listPanels });
 
 function markFirstResponse(ticketId, authorId, at) {
   const t = q.getTicket.get(ticketId);
@@ -1199,4 +1202,5 @@ module.exports = {
   setPriority, renameTicket, transferTicket, lookupUser, reopenTicket, ticketPeople, setPerson, ticketHandlers, assignTicket, tagTicket,
   searchMembers, guildMeta, postPanel, updatePanel, deletePanel, refreshPanels, listPanels, buildPanel,
   askToClose: closeReq.ask, withdrawCloseRequest: closeReq.withdraw, closeRequestButton: closeReq.button,   // [DMO change] close requests (src/closerequest.js)
+  setPanelNotice: notices.set, sweepNotices: notices.sweep,   // [DMO change] known issue notices (src/notice.js)
 };
