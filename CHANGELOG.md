@@ -15,6 +15,9 @@ HQ reads `features` on `GET /api/me` and shows each of these once the bot has it
 - **Auto-close only closes tickets waiting on the opener.** A ticket staff haven't answered no longer closes itself, and the warning says "We’re waiting on your reply".
 - **Moving a ticket needs a handover note** (src/handover.js): `/transfer` has a required `note`, and the Transfer menu opens a form for it. The note is saved as a staff note before the move.
 
+### Fixed
+- Two messages saved in the same millisecond could swap places in a ticket. They now keep the order they were written.
+
 ## 2.9.0
 
 ### Changed

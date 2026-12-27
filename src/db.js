@@ -211,8 +211,8 @@ const q = {
   editMessage: db.prepare(`UPDATE messages SET content = ?, edited_at = ? WHERE id = ?`),
   deleteMessage: db.prepare(`UPDATE messages SET deleted = 1 WHERE id = ?`),
   messages: db.prepare(`
-    SELECT * FROM (SELECT * FROM messages WHERE ticket_id = ? ORDER BY created_at DESC LIMIT 2000)
-    ORDER BY created_at ASC`),
+    SELECT * FROM messages WHERE rowid IN (SELECT rowid FROM messages WHERE ticket_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 2000)
+    ORDER BY created_at ASC, rowid ASC`),   // [DMO change] rowid: two in the same millisecond keep the order they were written
 
   // types
   listTypes: db.prepare(`SELECT * FROM ticket_types ORDER BY position, id`),
