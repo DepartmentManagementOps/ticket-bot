@@ -298,6 +298,7 @@ module.exports = function startWeb(bot) {
     if (req.query.type) { where.push('type_id = @type'); p.type = Number(req.query.type); }
     if (PRIORITIES.includes(req.query.priority)) { where.push('priority = @prio'); p.prio = req.query.priority; }
     if (req.query.tag) { where.push(`EXISTS (SELECT 1 FROM json_each(COALESCE(tickets.tags, '[]')) WHERE value = @tag COLLATE NOCASE)`); p.tag = String(req.query.tag).slice(0, 40); }
+    const stageWhere = require('./stages').where(req.query.stage, p); if (stageWhere) where.push(stageWhere);   // [DMO change] ?stage=
     if (search) {
       const inMessages = search.length >= 3
         ? ` OR EXISTS (SELECT 1 FROM messages m WHERE m.ticket_id = tickets.id AND m.is_note = 0 AND m.content LIKE @s ESCAPE '\\')`
@@ -403,6 +404,12 @@ module.exports = function startWeb(bot) {
   // [DMO change] Whose turn it is, set by hand: { turn: 'staff' | 'member' } (src/turn.js).
   app.post('/api/tickets/:id/turn', csrf, auth, limit, loadTicket, handler, openOnly, wrap(async (req, res) => {
     const r = bot.setTurn(req.ticket.id, req.user, String(req.body?.turn || ''));
+    res.status(r === true ? 200 : 400).json(r === true ? { ok: true } : { error: r });
+  }));
+
+  // [DMO change] Stage on types that have them (src/stages.js): { stage }. The member is told in the ticket.
+  app.post('/api/tickets/:id/stage', csrf, auth, limit, loadTicket, handler, openOnly, wrap(async (req, res) => {
+    const r = await bot.setStage(req.ticket.id, req.user, req.body?.stage, req.hq ? 'HQ' : 'the dashboard');
     res.status(r === true ? 200 : 400).json(r === true ? { ok: true } : { error: r });
   }));
 

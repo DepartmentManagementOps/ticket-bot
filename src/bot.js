@@ -298,6 +298,7 @@ const commands = [
   new SlashCommandBuilder().setName('snippet').setDescription('Show a saved reply only to you, to copy and send yourself')
     .addStringOption((o) => o.setName('name').setDescription('Saved reply').setRequired(true).setAutocomplete(true)),
   turnOf.COMMAND,   // [DMO change] /waiting (src/turn.js)
+  require('./stages').command,   // [DMO change] /stage (src/stages.js)
 ].map((c) => c.toJSON());
 
 // Ticket types or settings changed on the dashboard: re-render posted panels once things settle.
@@ -582,6 +583,7 @@ async function transferTicket(ticketId, staff, typeId) {
     await channel.edit({ name: channelName(type, t.id, t.user_name), ...(parentId && parentId !== channel.parentId ? { parent: parentId, lockPermissions: false } : {}) }).catch(() => {});
   }
   q.setType.run({ id: ticketId, type_id: type.id, type_name: type.name });
+  stageDesk.moved(ticketId, type);   // [DMO change] the stage starts over on the new type
   q.unclaim.run(ticketId);
   turnOf.restart(ticketId);   // [DMO change] the new team's turn, from now
   const entry = channel && openByChannel.get(channel.id);
@@ -656,6 +658,7 @@ async function closeTicket(ticketId, closer, reason = null) {
   if (!dmOnClose && !ratings) return true;
   // The opener's copy links to this dashboard, where they can read their own tickets (HQ is for staff).
   const dm = { embeds: dmOnClose ? [EmbedBuilder.from(summary).setDescription(`[View transcript](${require('./hq').localUrl(ticketId)})`)] : [] };
+  stageDesk.toDm(dm, t);   // [DMO change] the stage it reached
   if (dmOnClose && dmTranscript) {
     const html = renderTranscript(closed, q.messages.all(ticketId), { includeNotes: false, brand: brandName() });
     dm.files = [new AttachmentBuilder(Buffer.from(html, 'utf8'), { name: `ticket-${String(ticketId).padStart(4, '0')}.html` })];
@@ -678,6 +681,8 @@ const targets = require('./targets')({ channelOf, logSystem, notice, pingRolesFo
 const notices = require('./notice')({ client, buildPanel, listPanels });
 const ratingComment = require('./ratingcomment')({ emit });   // [DMO change] what went wrong after a low rating (src/ratingcomment.js)
 const handover = require('./handover')({ addNote, transferTicket, getType });   // [DMO change] handover notes on moves (src/handover.js)
+// [DMO change] Stages on appeals and reports (src/stages.js).
+const stageDesk = require('./stages')({ channelOf, logSystem, emit });
 
 function markFirstResponse(ticketId, authorId, at) {
   const t = q.getTicket.get(ticketId);
@@ -762,6 +767,7 @@ async function reopenTicket(ticketId, staff) {
   closeReq.clear(ticketId);   // [DMO change] a reopened ticket starts without a close request
   turnOf.restart(ticketId);   // [DMO change] and on staff's turn, from now
   ratingComment.clear(ticketId);   // [DMO change] the rating comment goes with the rating
+  stageDesk.reopened(ticketId);   // [DMO change] decided goes back under review
   openByChannel.set(channel.id, { id: ticketId, userId: t.user_id, typeId: t.type_id });
   updatePresence();
   logSystem(ticketId, `Reopened by ${staff.name}`);
@@ -947,6 +953,7 @@ async function handleCommand(i, ticket, me, eph) {
   }
   if (!canHandle(i.member, ticket)) return eph('Only staff for this ticket type can do that.');
   if (i.commandName === 'waiting') return turns.command(i, ticket, me, eph);   // [DMO change] src/turn.js
+  if (i.commandName === 'stage') return stageDesk.slash(i, ticket, me, eph);   // [DMO change] src/stages.js
   const t = q.getTicket.get(ticket.id);
   switch (i.commandName) {
     case 'claim':
@@ -1217,4 +1224,5 @@ module.exports = {
   askToClose: closeReq.ask, withdrawCloseRequest: closeReq.withdraw, closeRequestButton: closeReq.button,   // [DMO change] close requests (src/closerequest.js)
   setTurn: (ticketId, staff, turn) => turns.set(ticketId, staff, turn), sweepInactive,   // [DMO change] src/turn.js; the sweep, for its tests
   setPanelNotice: notices.set, sweepNotices: notices.sweep,   // [DMO change] known issue notices (src/notice.js)
+  setStage: stageDesk.setStage,   // [DMO change] stages (src/stages.js)
 };
