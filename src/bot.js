@@ -290,7 +290,8 @@ const commands = [
   new SlashCommandBuilder().setName('priority').setDescription('Set this ticket\'s priority')
     .addStringOption((o) => o.setName('level').setDescription('Priority').setRequired(true).addChoices(...priorityChoices)),
   new SlashCommandBuilder().setName('transfer').setDescription('Move this ticket to another ticket type (and its team)')
-    .addStringOption((o) => o.setName('type').setDescription('Ticket type').setRequired(true).setAutocomplete(true)),
+    .addStringOption((o) => o.setName('type').setDescription('Ticket type').setRequired(true).setAutocomplete(true))   // [DMO change] the note option follows
+    .addStringOption((o) => o.setName('note').setDescription('Handover note for the next team').setRequired(true).setMaxLength(1000)),   // [DMO change] src/handover.js
   new SlashCommandBuilder().setName('note').setDescription('Add an internal note (only staff see it, on the dashboard)')
     .addStringOption((o) => o.setName('text').setDescription('Note').setRequired(true).setMaxLength(2000)),
   new SlashCommandBuilder().setName('snippet').setDescription('Show a saved reply only to you, to copy and send yourself')
@@ -665,6 +666,7 @@ async function closeTicket(ticketId, closer, reason = null) {
 
 // [DMO change] Close requests: staff ask the opener if it's sorted (src/closerequest.js).
 const closeReq = require('./closerequest')({ channelOf, logSystem, emit, closeTicket });
+const handover = require('./handover')({ addNote, transferTicket, getType });   // [DMO change] handover notes on moves (src/handover.js)
 
 function markFirstResponse(ticketId, authorId, at) {
   const t = q.getTicket.get(ticketId);
@@ -959,8 +961,7 @@ async function handleCommand(i, ticket, me, eph) {
       const raw = o.getString('type', true);
       const type = getType(raw) || getTypes().find((x) => x.name.toLowerCase() === raw.toLowerCase());
       if (!type) return eph('Unknown ticket type — pick one from the list.');
-      await i.deferReply({ flags: MessageFlags.Ephemeral });
-      return i.editReply((await transferTicket(ticket.id, me, type.id)) ? `🔀 Moved to ${type.name}.` : 'Could not transfer.');
+      return handover.command(i, ticket.id, me, type);   // [DMO change] with its handover note
     }
     case 'note':
       addNote(ticket.id, me, o.getString('text', true));
@@ -1055,6 +1056,7 @@ client.on(Events.InteractionCreate, async (i) => {
 
     // Everything else: staff who handle this ticket type.
     if (!canHandle(i.member, ticket)) return staffOnly();
+    if (id.startsWith('ticket:m:handover:')) return handover.submit(i, ticket.id, me);   // [DMO change] the handover note's form, sent
 
     switch (id) {
       // Claim toggles: claim if free, release if yours, offer a take-over if someone else's.
@@ -1100,12 +1102,8 @@ client.on(Events.InteractionCreate, async (i) => {
       case 'ticket:set:prio':
         await setPriority(ticket.id, me, i.values[0]);
         return done(`Priority set to ${PRIORITY_ICON[i.values[0]]} ${i.values[0]}.`);
-      case 'ticket:set:transfer': {
-        const type = getType(i.values[0]);
-        await i.deferUpdate();
-        const ok = type && (await transferTicket(ticket.id, me, type.id));
-        return i.editReply({ content: ok ? `🔀 Moved to ${type.name}.` : 'Could not transfer.', components: [] });
-      }
+      case 'ticket:set:transfer':
+        return handover.form(i, ticket.id);   // [DMO change] the handover note's form, then the move
       case 'ticket:set:snippet': {
         const sn = q.getSnippet.get(Number(i.values[0]));
         if (!sn) return done('That saved reply no longer exists.');
