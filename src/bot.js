@@ -324,6 +324,7 @@ client.once(Events.ClientReady, async (c) => {
   const sweep = () => {
     remindUnanswered().catch((e) => console.error('Reminder sweep failed:', e.message));
     sweepInactive().catch((e) => console.error('Inactivity sweep failed:', e.message));
+    targets.sweepDue().catch((e) => console.error('Reply target sweep failed:', e.message));   // [DMO change]
   };
   setInterval(sweep, 60_000).unref();
   sweep();
@@ -665,6 +666,8 @@ async function closeTicket(ticketId, closer, reason = null) {
 
 // [DMO change] Close requests: staff ask the opener if it's sorted (src/closerequest.js).
 const closeReq = require('./closerequest')({ channelOf, logSystem, emit, closeTicket });
+// [DMO change] Reply targets: ping once per turn when a ticket is past its type's target (src/targets.js).
+const targets = require('./targets')({ channelOf, logSystem, notice, pingRolesFor, pingUsersFor, guild });
 
 function markFirstResponse(ticketId, authorId, at) {
   const t = q.getTicket.get(ticketId);
@@ -859,6 +862,7 @@ async function remindUnanswered(now = Date.now()) {
   if (!mins) return 0;
   let n = 0;
   for (const t of q.remindCandidates.all(cfg.guildId, now - mins * 60_000)) {
+    if (getType(t.type_id)?.reply_hours) continue;   // [DMO change] the type's reply target reminds instead (src/targets.js)
     q.setReminded.run(now, t.id);
     const type = getType(t.type_id);
     const roles = guild() ? pingRolesFor(type) : [];
@@ -1198,5 +1202,6 @@ module.exports = {
   openByChannel, ticketControls, openingMessage, buildModal, subjectFrom, brandName, getAccess, claimTicket, unclaimTicket, closeTicket, sendFromWeb, addNote,
   setPriority, renameTicket, transferTicket, lookupUser, reopenTicket, ticketPeople, setPerson, ticketHandlers, assignTicket, tagTicket,
   searchMembers, guildMeta, postPanel, updatePanel, deletePanel, refreshPanels, listPanels, buildPanel,
+  sweepDue: targets.sweepDue,   // [DMO change] reply targets (src/targets.js)
   askToClose: closeReq.ask, withdrawCloseRequest: closeReq.withdraw, closeRequestButton: closeReq.button,   // [DMO change] close requests (src/closerequest.js)
 };
