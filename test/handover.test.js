@@ -118,7 +118,7 @@ test('the form refuses staff of other types and a ticket that has moved on', asy
 });
 
 test('messages written in the same millisecond keep their order', () => {
-  const id = openTicket(), at = Date.now();
+  const { id } = openTicket(), at = Date.now();
   ['a', 'b', 'c'].forEach((x) => addMessage({ id: `same-${x}`, ticket_id: id, author_id: null, author_name: 'System', author_avatar: null, content: x, attachments: '[]', is_staff: 1, via_web: 0, created_at: at }));
   assert.deepEqual(q.messages.all(id).map((m) => m.content), ['a', 'b', 'c']);
 });
