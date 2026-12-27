@@ -65,6 +65,7 @@ function renderTranscript(ticket, messages, { includeNotes = false, brand = 'Tic
     ['Claimed by', ticket.claimed_by_name || '—'], ['Opened', fmt(ticket.created_at)], ['Closed', fmt(ticket.closed_at)],
     ['First response', dur(ticket.first_response_at && ticket.first_response_at - ticket.created_at)],
     ['Closed by', ticket.closed_by || '—'], ['Rating', ticket.rating ? `${'★'.repeat(ticket.rating)}${'☆'.repeat(5 - ticket.rating)}` : '—'],
+    ...(includeNotes && ticket.rating_comment ? [['Rating comment', ticket.rating_comment]] : []),   // [DMO change] staff copies only (src/ratingcomment.js)
   ];
 
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
