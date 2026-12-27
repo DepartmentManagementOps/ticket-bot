@@ -11,6 +11,7 @@ const panels = require('./panels');
 const { q, addMessage, prep, getTypes, getType, PRIORITIES } = require('./db');
 const { renderTranscript } = require('./transcript');
 const roster = require('./roster');
+const turnOf = require('./turn');   // [DMO change] whose turn it is (src/turn.js)
 
 const P = PermissionFlagsBits;
 const S = () => settings.get();
@@ -295,6 +296,7 @@ const commands = [
     .addStringOption((o) => o.setName('text').setDescription('Note').setRequired(true).setMaxLength(2000)),
   new SlashCommandBuilder().setName('snippet').setDescription('Show a saved reply only to you, to copy and send yourself')
     .addStringOption((o) => o.setName('name').setDescription('Saved reply').setRequired(true).setAutocomplete(true)),
+  turnOf.COMMAND,   // [DMO change] /waiting (src/turn.js)
 ].map((c) => c.toJSON());
 
 // Ticket types or settings changed on the dashboard: re-render posted panels once things settle.
@@ -578,6 +580,7 @@ async function transferTicket(ticketId, staff, typeId) {
   }
   q.setType.run({ id: ticketId, type_id: type.id, type_name: type.name });
   q.unclaim.run(ticketId);
+  turnOf.restart(ticketId);   // [DMO change] the new team's turn, from now
   const entry = channel && openByChannel.get(channel.id);
   if (entry) entry.typeId = type.id;
   logSystem(ticketId, `${staff.name} transferred the ticket to ${type.name}`);
@@ -665,6 +668,7 @@ async function closeTicket(ticketId, closer, reason = null) {
 
 // [DMO change] Close requests: staff ask the opener if it's sorted (src/closerequest.js).
 const closeReq = require('./closerequest')({ channelOf, logSystem, emit, closeTicket });
+const turns = turnOf({ logSystem, emit });   // [DMO change] staff set whose turn it is (src/turn.js)
 
 function markFirstResponse(ticketId, authorId, at) {
   const t = q.getTicket.get(ticketId);
@@ -747,6 +751,7 @@ async function reopenTicket(ticketId, staff) {
   }
   q.reopen.run({ id: ticketId, at: Date.now() });
   closeReq.clear(ticketId);   // [DMO change] a reopened ticket starts without a close request
+  turnOf.restart(ticketId);   // [DMO change] and on staff's turn, from now
   openByChannel.set(channel.id, { id: ticketId, userId: t.user_id, typeId: t.type_id });
   updatePresence();
   logSystem(ticketId, `Reopened by ${staff.name}`);
@@ -836,14 +841,14 @@ async function sweepInactive() {
   const now = Date.now();
   const idleMs = autoCloseHours * 3600_000;
   const graceMs = autoCloseGraceHours * 3600_000;
-  for (const t of q.staleCandidates.all(cfg.guildId, now - idleMs)) {
+  for (const t of turnOf.stale(cfg.guildId, now - idleMs)) {   // [DMO change] only tickets waiting on the member
     if (!t.stale_warned_at) {
       q.setStaleWarned.run(now, t.id);
-      logSystem(t.id, `No activity for ${autoCloseHours}h — auto-close warning sent`);
+      logSystem(t.id, `No reply from ${t.user_name || 'the member'} for ${autoCloseHours}h, auto-close warning sent`);   // [DMO change] the wording
       const ch = await channelOf(t);
       ch?.send({
         content: `<@${t.user_id}>`,
-        ...notice(`⏰ This ticket has been quiet for a while. It will close automatically in **${autoCloseGraceHours}h** unless someone replies.`, 0xc9a227),
+        ...notice(`We’re waiting on your reply. This ticket will close in **${autoCloseGraceHours}h** unless you reply.`, 0xc9a227),   // [DMO change] the wording
         allowedMentions: { users: [t.user_id] },
       }).catch(() => {});
     } else if (now - t.stale_warned_at >= graceMs) {
@@ -930,6 +935,7 @@ async function handleCommand(i, ticket, me, eph) {
     return closeTicket(ticket.id, me, o.getString('reason'));
   }
   if (!canHandle(i.member, ticket)) return eph('Only staff for this ticket type can do that.');
+  if (i.commandName === 'waiting') return turns.command(i, ticket, me, eph);   // [DMO change] src/turn.js
   const t = q.getTicket.get(ticket.id);
   switch (i.commandName) {
     case 'claim':
@@ -1199,4 +1205,5 @@ module.exports = {
   setPriority, renameTicket, transferTicket, lookupUser, reopenTicket, ticketPeople, setPerson, ticketHandlers, assignTicket, tagTicket,
   searchMembers, guildMeta, postPanel, updatePanel, deletePanel, refreshPanels, listPanels, buildPanel,
   askToClose: closeReq.ask, withdrawCloseRequest: closeReq.withdraw, closeRequestButton: closeReq.button,   // [DMO change] close requests (src/closerequest.js)
+  setTurn: (ticketId, staff, turn) => turns.set(ticketId, staff, turn), sweepInactive,   // [DMO change] src/turn.js; the sweep, for its tests
 };

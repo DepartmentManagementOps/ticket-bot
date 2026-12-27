@@ -5,6 +5,7 @@
 // close_request_msg (src/db.js), so HQ shows that the ticket is waiting on the opener.
 const { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags } = require('discord.js');
 const { db, q } = require('./db');
+const turn = require('./turn');   // [DMO change] asking makes it the opener's turn; Keep open hands it back; withdrawing recounts
 
 const st = {
   set: db.prepare(`UPDATE tickets SET close_requested_at = @at, close_requested_by = @by, close_request_msg = @msg
@@ -40,6 +41,7 @@ module.exports = function closeRequests({ channelOf, logSystem, emit, closeTicke
       allowedMentions: { users: [t.user_id] },
     });
     st.set.run({ id: ticketId, at: Date.now(), by: String(staff.name || '').slice(0, 80), msg: msg.id });
+    turn.hand(ticketId, 'member');
     logSystem(ticketId, `${staff.name} asked ${t.user_name || 'the opener'} if it’s sorted`);
     emit('ticket.updated', ticketId);
     return true;
@@ -50,6 +52,7 @@ module.exports = function closeRequests({ channelOf, logSystem, emit, closeTicke
     const t = q.getTicket.get(ticketId);
     if (!t || !t.close_requested_at) return 'There’s no question waiting';
     st.clear.run(ticketId);
+    turn.recount(ticketId);
     await settle(t, `${clean(staff.name)} withdrew this.`);
     logSystem(ticketId, `${staff.name} withdrew the question`);
     emit('ticket.updated', ticketId);
@@ -67,6 +70,7 @@ module.exports = function closeRequests({ channelOf, logSystem, emit, closeTicke
     const keep = choice !== 'close';
     await i.update({ content: `${i.message.content}\n-# ${clean(me.name)} ${keep ? 'kept it open' : 'closed it'}.`, components: [], allowedMentions: { parse: [] } });
     if (!keep) return closeTicket(t.id, me, 'The opener confirmed it’s sorted');
+    turn.hand(t.id, 'staff');
     logSystem(t.id, `${me.name} kept the ticket open`);
     emit('ticket.updated', t.id);
     return true;

@@ -213,6 +213,7 @@ module.exports = function startWeb(bot) {
         COALESCE(SUM(status = 'open'), 0)                                        AS open,
         COALESCE(SUM(status = 'open' AND claimed_by IS NULL), 0)                 AS unclaimed,
         COALESCE(SUM(status = 'open' AND first_response_at IS NULL), 0)          AS unanswered,
+        COALESCE(SUM(status = 'open' AND (turn IS NULL OR turn = 'staff')), 0)   AS needs_reply,   -- [DMO change] staff's turn (src/turn.js)
         COALESCE(SUM(status = 'open' AND priority IN ('high', 'urgent')), 0)     AS urgent,
         COALESCE(SUM(status = 'closed' AND closed_at > @since), 0)               AS closed24h,
         AVG(CASE WHEN created_at > @week AND first_response_at IS NOT NULL THEN first_response_at - created_at END) AS frt7d,
@@ -231,6 +232,8 @@ module.exports = function startWeb(bot) {
         COALESCE(SUM(status = 'open'), 0) AS open,
         COALESCE(SUM(status = 'open' AND claimed_by IS NULL), 0) AS unclaimed,
         COALESCE(SUM(status = 'open' AND first_response_at IS NULL), 0) AS unanswered,
+        COALESCE(SUM(status = 'open' AND (turn IS NULL OR turn = 'staff')), 0) AS needsReply,   -- [DMO change] src/turn.js
+        COALESCE(SUM(status = 'open' AND turn = 'member'), 0) AS withMember,
         COALESCE(SUM(status = 'open' AND claimed_by = @me), 0) AS mine,
         COALESCE(SUM(created_at >= @today), 0) AS openedToday,
         COALESCE(SUM(status = 'closed' AND closed_at >= @today), 0) AS closedToday,
@@ -288,6 +291,7 @@ module.exports = function startWeb(bot) {
     if (status === 'open' || status === 'closed') { where.push('status = @status'); p.status = status; }
     if (status === 'unclaimed') where.push(`status = 'open' AND claimed_by IS NULL`);
     if (status === 'mine') { where.push(`status = 'open' AND claimed_by = @me`); p.me = req.user.id; }
+    if (status === 'staff' || status === 'member') where.push(status === 'staff' ? `status = 'open' AND (turn IS NULL OR turn = 'staff')` : `status = 'open' AND turn = 'member'`);   // [DMO change] by turn (src/turn.js)
     if (req.query.type) { where.push('type_id = @type'); p.type = Number(req.query.type); }
     if (PRIORITIES.includes(req.query.priority)) { where.push('priority = @prio'); p.prio = req.query.priority; }
     if (req.query.tag) { where.push(`EXISTS (SELECT 1 FROM json_each(COALESCE(tickets.tags, '[]')) WHERE value = @tag COLLATE NOCASE)`); p.tag = String(req.query.tag).slice(0, 40); }
@@ -389,6 +393,12 @@ module.exports = function startWeb(bot) {
   // { cancel: true } withdraws a question they haven't answered.
   app.post('/api/tickets/:id/close-request', csrf, auth, limit, loadTicket, handler, openOnly, wrap(async (req, res) => {
     const r = req.body?.cancel ? await bot.withdrawCloseRequest(req.ticket.id, req.user) : await bot.askToClose(req.ticket.id, req.user, req.hq ? 'HQ' : 'the dashboard');
+    res.status(r === true ? 200 : 400).json(r === true ? { ok: true } : { error: r });
+  }));
+
+  // [DMO change] Whose turn it is, set by hand: { turn: 'staff' | 'member' } (src/turn.js).
+  app.post('/api/tickets/:id/turn', csrf, auth, limit, loadTicket, handler, openOnly, wrap(async (req, res) => {
+    const r = bot.setTurn(req.ticket.id, req.user, String(req.body?.turn || ''));
     res.status(r === true ? 200 : 400).json(r === true ? { ok: true } : { error: r });
   }));
 
