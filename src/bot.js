@@ -181,7 +181,7 @@ function buildPanel(panel = {}) {
       })));
     }
   }
-  return { embeds: [embed], components: rows };
+  return { embeds: [...require('./notice').embeds(p), embed], components: rows };   // [DMO change] a known issue above the panel (src/notice.js)
 }
 
 // Post a panel. `data` is already validated (see src/panels.js); {} posts a default panel with every type.
@@ -327,6 +327,7 @@ client.once(Events.ClientReady, async (c) => {
     remindUnanswered().catch((e) => console.error('Reminder sweep failed:', e.message));
     sweepInactive().catch((e) => console.error('Inactivity sweep failed:', e.message));
     targets.sweepDue().catch((e) => console.error('Reply target sweep failed:', e.message));   // [DMO change]
+    notices.sweep().catch((e) => console.error('Notice sweep failed:', e.message));   // [DMO change] expired known issue notices (src/notice.js)
   };
   setInterval(sweep, 60_000).unref();
   sweep();
@@ -672,6 +673,8 @@ const closeReq = require('./closerequest')({ channelOf, logSystem, emit, closeTi
 const turns = turnOf({ logSystem, emit });   // [DMO change] staff set whose turn it is (src/turn.js)
 // [DMO change] Reply targets: ping once per turn when a ticket is past its type's target (src/targets.js).
 const targets = require('./targets')({ channelOf, logSystem, notice, pingRolesFor, pingUsersFor, guild });
+// [DMO change] Known issue notices on panels (src/notice.js).
+const notices = require('./notice')({ client, buildPanel, listPanels });
 
 function markFirstResponse(ticketId, authorId, at) {
   const t = q.getTicket.get(ticketId);
@@ -1211,4 +1214,5 @@ module.exports = {
   sweepDue: targets.sweepDue,   // [DMO change] reply targets (src/targets.js)
   askToClose: closeReq.ask, withdrawCloseRequest: closeReq.withdraw, closeRequestButton: closeReq.button,   // [DMO change] close requests (src/closerequest.js)
   setTurn: (ticketId, staff, turn) => turns.set(ticketId, staff, turn), sweepInactive,   // [DMO change] src/turn.js; the sweep, for its tests
+  setPanelNotice: notices.set, sweepNotices: notices.sweep,   // [DMO change] known issue notices (src/notice.js)
 };

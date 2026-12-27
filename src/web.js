@@ -669,6 +669,14 @@ module.exports = function startWeb(bot) {
     }
   }));
 
+  // [DMO change] A known issue notice on a panel (src/notice.js); empty text takes it down.
+  app.post('/api/admin/panels/:messageId/notice', csrf, auth, admin, wrap(async (req, res) => {
+    const r = await bot.setPanelNotice(String(req.params.messageId), req.body || {});
+    if (r.error) return res.status(r.status || 400).json({ error: r.error });
+    log(req, 'panel.notice', r.title || 'Panel', r.notice ? { notice: r.notice, until: r.until } : { notice: null });
+    res.json({ panel: r.panel });
+  }));
+
   app.delete('/api/admin/panels/:messageId', csrf, auth, admin, wrap(async (req, res) => {
     const p = q.getPanel.get(String(req.params.messageId));
     await bot.deletePanel(String(req.params.messageId));
